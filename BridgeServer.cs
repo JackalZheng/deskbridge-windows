@@ -275,14 +275,30 @@ public sealed class BridgeServer : IDisposable
         public string? Body;
         public string? Auth;
         public IPAddress? RemoteIp;
+        public long ContentLength;
         public JsonDocument? Json;
         public JsonElement Root => Json!.RootElement;
     }
+
+    // Limits. Everything below is checked before a body is allocated, and
+    // before authentication succeeds only headers are ever read.
+    private const int MaxHeaderBytes = 32 * 1024;
+    private const int MaxHeaderLines = 100;
+    private const int HeaderDeadlineMs = 15_000;   // whole header block (slowloris)
+    private const int BodyDeadlineMs = 120_000;    // whole body, authenticated callers only
+    private const int MaxConcurrentConnections = 32;
+    private int _activeConnections;
 
     private void HandleClient(TcpClient client)
     {
         using (client)
         {
+            if (Interlocked.Increment(ref _activeConnections) > MaxConcurrentConnections)
+            {
+                Interlocked.Decrement(ref _activeConnections);
+                return; // over the cap: drop silently, cheapest possible response
+            }
+            System.Threading.Timer? deadline = null;
             try
             {
                 var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
@@ -291,53 +307,113 @@ public sealed class BridgeServer : IDisposable
                     return; // defense in depth: only loopback and Tailscale peers
                 }
                 client.ReceiveTimeout = 30000;
+                client.SendTimeout = 30000;
                 var stream = client.GetStream();
-                var req = ReadRequest(stream);
+                // Overall deadlines: a per-read timeout alone lets a client hold
+                // a slot by trickling one byte every few seconds.
+                deadline = new System.Threading.Timer(_ =>
+                {
+                    try { client.Close(); } catch { }
+                }, null, HeaderDeadlineMs, Timeout.Infinite);
+
+                var input = new BufferedStream(stream, 8192);
+                var req = ReadHeaders(input, out var headerStatus, out var headerError);
                 if (req is null)
                 {
+                    if (headerStatus != 0)
+                    {
+                        WriteResponse(stream, headerStatus, Err(headerError));
+                    }
                     return;
                 }
                 req.RemoteIp = remoteIp;
+                var path = NormalizePath(req.Path);
 
-                var (status, payload) = Dispatch(req);
+                // Reject before reading any body: an unauthenticated caller can
+                // make the server buffer nothing.
+                var early = Preflight(req, path);
+                if (early is { } rejected)
+                {
+                    DrainSmallBody(input, req);
+                    WriteResponse(stream, rejected.Item1, rejected.Item2);
+                    return;
+                }
+
+                deadline.Change(BodyDeadlineMs, Timeout.Infinite);
+                var bodyStatus = ReadBody(input, req);
+                if (bodyStatus != 0)
+                {
+                    WriteResponse(stream, bodyStatus, Err(bodyStatus == 413
+                        ? "request body too large (64 MB cap)"
+                        : "request body incomplete"));
+                    return;
+                }
+                deadline.Change(Timeout.Infinite, Timeout.Infinite);
+
+                var (status, payload) = Execute(req, path);
                 WriteResponse(stream, status, payload);
             }
             catch
             {
-                // Client went away mid-request; nothing useful to do.
+                // Client went away mid-request or hit a deadline; nothing useful to do.
+            }
+            finally
+            {
+                deadline?.Dispose();
+                Interlocked.Decrement(ref _activeConnections);
             }
         }
     }
 
-    private static Request? ReadRequest(NetworkStream stream)
+    private static string NormalizePath(string rawPath)
     {
-        // Read headers byte by byte until CRLFCRLF (requests are tiny).
+        var path = rawPath.TrimEnd('/');
+        return path.Length == 0 ? "/health" : path;
+    }
+
+    /// <summary>Reads and validates the request line and headers only.</summary>
+    private static Request? ReadHeaders(Stream input, out int errorStatus, out string error)
+    {
+        errorStatus = 0;
+        error = "";
         var headerBytes = new List<byte>();
         var window = new byte[4];
         int b;
-        while ((b = stream.ReadByte()) != -1)
+        var complete = false;
+        while ((b = input.ReadByte()) != -1)
         {
             headerBytes.Add((byte)b);
             window[0] = window[1]; window[1] = window[2]; window[2] = window[3]; window[3] = (byte)b;
             if (window[0] == '\r' && window[1] == '\n' && window[2] == '\r' && window[3] == '\n')
             {
+                complete = true;
                 break;
             }
-            if (headerBytes.Count > 64 * 1024)
+            if (headerBytes.Count > MaxHeaderBytes)
             {
+                errorStatus = 431;
+                error = "request headers too large";
                 return null;
             }
         }
-        if (headerBytes.Count == 0)
+        if (!complete)
         {
-            return null;
+            return null; // empty or truncated: nothing to answer
         }
 
         var headerText = Encoding.ASCII.GetString(headerBytes.ToArray());
         var lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        var first = lines[0].Split(' ');
-        if (first.Length < 2)
+        if (lines.Length == 0 || lines.Length > MaxHeaderLines)
         {
+            errorStatus = lines.Length == 0 ? 400 : 431;
+            error = lines.Length == 0 ? "malformed request" : "too many request headers";
+            return null;
+        }
+        var first = lines[0].Split(' ');
+        if (first.Length != 3 || !first[2].StartsWith("HTTP/1.", StringComparison.Ordinal))
+        {
+            errorStatus = 400;
+            error = "malformed request line";
             return null;
         }
         var rawPath = first[1].Split('?')[0];
@@ -352,7 +428,7 @@ public sealed class BridgeServer : IDisposable
             }
         }
         var req = new Request { Method = first[0], Path = rawPath };
-        long contentLength = 0;
+        var sawContentLength = false;
         foreach (var line in lines.Skip(1))
         {
             var idx = line.IndexOf(':');
@@ -361,35 +437,69 @@ public sealed class BridgeServer : IDisposable
             var value = line[(idx + 1)..].Trim();
             if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
             {
-                long.TryParse(value, out contentLength);
+                if (sawContentLength || !long.TryParse(value, out var cl) || cl < 0)
+                {
+                    errorStatus = 400;
+                    error = "invalid Content-Length";
+                    return null;
+                }
+                sawContentLength = true;
+                req.ContentLength = cl;
             }
-            if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+            else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                errorStatus = 400;
+                error = "Transfer-Encoding is not supported; send Content-Length";
+                return null;
+            }
+            else if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
             {
                 req.Auth = value;
             }
         }
+        return req;
+    }
 
-        if (contentLength > 0)
+    // Reads the (already declared) body. Returns 0 on success, else an HTTP status.
+    private static int ReadBody(Stream input, Request req)
+    {
+        var length = req.ContentLength;
+        if (length <= 0) return 0;
+        if (length > MaxBodyBytes) return 413;
+        var buf = new byte[length];
+        var read = 0;
+        while (read < buf.Length)
         {
-            if (contentLength > MaxBodyBytes)
+            var n = input.Read(buf, read, buf.Length - read);
+            if (n <= 0) break;
+            read += n;
+        }
+        if (read < buf.Length) return 400;
+        req.Body = Encoding.UTF8.GetString(buf, 0, read);
+        if (!string.IsNullOrWhiteSpace(req.Body))
+        {
+            try { req.Json = JsonDocument.Parse(req.Body); } catch { /* leave null */ }
+        }
+        return 0;
+    }
+
+    // Consumes a small unread body so the client reliably sees our error
+    // response instead of a connection reset. Large bodies are not read.
+    private static void DrainSmallBody(Stream input, Request req)
+    {
+        try
+        {
+            var left = req.ContentLength;
+            if (left <= 0 || left > 64 * 1024) return;
+            var scratch = new byte[4096];
+            while (left > 0)
             {
-                return null;
-            }
-            var buf = new byte[contentLength];
-            int read = 0;
-            while (read < buf.Length)
-            {
-                int n = stream.Read(buf, read, buf.Length - read);
+                var n = input.Read(scratch, 0, (int)Math.Min(scratch.Length, left));
                 if (n <= 0) break;
-                read += n;
-            }
-            req.Body = Encoding.UTF8.GetString(buf, 0, read);
-            if (!string.IsNullOrWhiteSpace(req.Body))
-            {
-                try { req.Json = JsonDocument.Parse(req.Body); } catch { /* leave null */ }
+                left -= n;
             }
         }
-        return req;
+        catch { /* best effort */ }
     }
 
     private static void WriteResponse(NetworkStream stream, int status, string payload)
@@ -398,11 +508,16 @@ public sealed class BridgeServer : IDisposable
         var reason = status switch
         {
             200 => "OK", 400 => "Bad Request", 401 => "Unauthorized",
-            403 => "Forbidden", 404 => "Not Found", 423 => "Locked",
+            403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+            413 => "Payload Too Large", 423 => "Locked", 429 => "Too Many Requests",
+            431 => "Request Header Fields Too Large",
             _ => "Error",
         };
+        // No Access-Control-* headers, ever: browsers must not be able to
+        // read bridge responses cross-origin.
         var head = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\n" +
+            "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n" +
             $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n");
         stream.Write(head, 0, head.Length);
         stream.Write(body, 0, body.Length);
@@ -503,18 +618,13 @@ public sealed class BridgeServer : IDisposable
 
     // ---------- Routing ----------
 
-    private (int, string) Dispatch(Request req)
+    // Everything that can reject a request before its body is read.
+    private (int, string)? Preflight(Request req, string path)
     {
-        var path = req.Path.TrimEnd('/');
-        if (path.Length == 0) path = "/health";
-
         if (path == "/health")
         {
-            var ver = typeof(BridgeServer).Assembly.GetName().Version;
-            var version = ver is null ? "2.4.0" : $"{ver.Major}.{ver.Minor}.{ver.Build}";
-            return (200, Ok(new { bridge = "deskbridge", version, running = Running, paused = Paused }));
+            return null;
         }
-
         if (!TokenMatches(req.Auth))
         {
             RecordAuthFailure(req);
@@ -523,6 +633,17 @@ public sealed class BridgeServer : IDisposable
         if (Paused)
         {
             return (423, Err("bridge is paused on the laptop — resume it from the DeskBridge tray icon"));
+        }
+        return null;
+    }
+
+    private (int, string) Execute(Request req, string path)
+    {
+        if (path == "/health")
+        {
+            var ver = typeof(BridgeServer).Assembly.GetName().Version;
+            var version = ver is null ? "unknown" : $"{ver.Major}.{ver.Minor}.{ver.Build}";
+            return (200, Ok(new { bridge = "deskbridge", version, running = Running, paused = Paused }));
         }
 
         try
