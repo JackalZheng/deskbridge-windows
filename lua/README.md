@@ -8,6 +8,8 @@ Resolve Free can't be driven from outside the app, but it runs Lua scripts from 
 
 and they appear in that menu by name.
 
+These scripts ship with [DeskBridge](../README.md) for your Muse to use. The file names still start with `Muse - …` so a copy you already installed under the earlier project name keeps working.
+
 **To run one:** open the project in Resolve, open **Workspace → Console** (so you can see the report each script prints), then **Workspace → Scripts → "Muse - …"**.
 
 | Script | What it does | What to edit first |
@@ -23,7 +25,7 @@ and they appear in that menu by name.
 Rules the scripts follow:
 
 - They lay the clips **you** name in the order **you** name. They never pick takes.
-- Scripting cannot build a grade from nothing (no curves/qualifiers), trim or move clips already on a timeline, or add speed ramps — on any edition. Grades spread by copying a hero clip you graded by hand.
+- Scripting limits that apply on any edition (no grades from scratch, no trimming or moving clips already on a timeline, no speed ramps, hero-grade copy instead) are documented in [BRIDGE.md — Known limits](../BRIDGE.md#known-limits).
 - Every script prints a summary and saves the project when it changes something.
 
 Tip: your Muse can edit the list at the top of a script for each job (footage folder, clip order, marker times) — you just run it from the menu.
