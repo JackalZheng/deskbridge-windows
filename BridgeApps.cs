@@ -333,7 +333,9 @@ internal static class BridgeApps
     {
         var script = BridgeServer.GetString(req, "script");
         if (ExpressEvalJs is null) throw new Exception("express window support is not wired up");
-        var result = ExpressEvalJs(script).GetAwaiter().GetResult();
-        return new { result };
+        // Bounded wait: a hung page must not park a bridge thread forever.
+        var task = ExpressEvalJs(script);
+        if (!task.Wait(60_000)) throw new Exception("express eval timed out after 60s");
+        return new { result = task.Result };
     }
 }

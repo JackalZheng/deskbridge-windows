@@ -16,6 +16,7 @@ public sealed class ExpressForm : Form
 {
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private bool _ready;
+    private const int MaxScriptChars = 256 * 1024;
 
     public ExpressForm(string dataDir)
     {
@@ -32,10 +33,11 @@ public sealed class ExpressForm : Form
                     browserExecutableFolder: null,
                     userDataFolder: Path.Combine(dataDir, "WebView2-Express"));
                 await _web.EnsureCoreWebView2Async(env);
+                WebGuard.Harden(_web.CoreWebView2);
                 _web.CoreWebView2.NewWindowRequested += (_, args) =>
                 {
                     args.Handled = true;
-                    if (!string.IsNullOrEmpty(args.Uri))
+                    if (WebGuard.IsWebUri(args.Uri))
                     {
                         _web.CoreWebView2.Navigate(args.Uri);
                     }
@@ -62,6 +64,15 @@ public sealed class ExpressForm : Form
         if (!_ready || _web.CoreWebView2 is null)
         {
             return "{\"error\":\"express window still loading\"}";
+        }
+        if (script.Length > MaxScriptChars)
+        {
+            return "{\"error\":\"script too large (256 KB limit)\"}";
+        }
+        if (!WebGuard.IsAdobePage(_web.CoreWebView2.Source))
+        {
+            // A link took this window off Adobe; do not run caller script there.
+            return "{\"error\":\"express window is not on an Adobe page; eval refused\"}";
         }
         // ExecuteScriptAsync returns the result JSON-encoded.
         return await _web.CoreWebView2.ExecuteScriptAsync(script);

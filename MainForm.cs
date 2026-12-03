@@ -232,13 +232,13 @@ public sealed class MainForm : Form
             await _web.EnsureCoreWebView2Async(env);
 
             var core = _web.CoreWebView2;
-            core.Settings.AreDevToolsEnabled = false;
+            WebGuard.Harden(core);
 
             // Links that would open a new window stay inside the app instead.
             core.NewWindowRequested += (_, args) =>
             {
                 args.Handled = true;
-                if (!string.IsNullOrEmpty(args.Uri))
+                if (WebGuard.IsWebUri(args.Uri))
                 {
                     core.Navigate(args.Uri);
                 }
