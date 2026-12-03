@@ -1246,6 +1246,9 @@ public sealed class BridgeServer : IDisposable
     private object FilesReveal(Request req)
     {
         var path = RequirePath(req);
+        // The path is embedded in a quoted explorer.exe argument; a quote in
+        // it would end the quoting and add arguments of the caller's choosing.
+        if (path.Contains('"')) throw new BridgeException("path may not contain a double quote");
         Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
         return new { path, revealed = true };
     }
