@@ -30,7 +30,7 @@ Routes below are taken from the `switch` tables in `BridgeServer.cs` and `Bridge
 
 **Status**
 
-- `GET /health` — no auth; liveness. `data` is `{ bridge, version, running, paused }`. `bridge` is `"deskbridge"` (it was `"muse"` in 2.3.1). `version` is the assembly version (2.6.0).
+- `GET /health` — no auth; liveness. `data` is `{ bridge, version, running, paused }`. `bridge` is `"deskbridge"` (it was `"muse"` in 2.3.1). `version` is the assembly version (2.6.1).
 - `GET /info` — auth required. Machine name, user, OS, arch, port, Tailscale addresses, well-known folders, drive list, Resolve detection. Does not include the token.
 - `POST /log` — recent audit-log lines. Optional JSON field `count` (integer, default 50).
 
@@ -94,7 +94,7 @@ Invoke-RestMethod http://127.0.0.1:8765/health
 A successful body looks like:
 
 ```json
-{"ok":true,"data":{"bridge":"deskbridge","version":"2.6.0","running":true,"paused":false}}
+{"ok":true,"data":{"bridge":"deskbridge","version":"2.6.1","running":true,"paused":false}}
 ```
 
 **Info (auth required)**
