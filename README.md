@@ -6,6 +6,8 @@ Meta ships Muse apps for Mac, iOS, and Android, but (as of December 2026) there 
 
 > **Works with Muse (Meta). Not affiliated with Meta.** This is a community project. It is also *not* for Muse Code (Meta's separate terminal coding agent) — this is for the personal Muse agent.
 
+![DeskBridge main window: Muse running inside DeskBridge on Windows](docs/screenshot-main.png)
+
 ## Credits / origin
 
 DeskBridge is a renamed, independently maintained fork of [Muse Desktop for Windows](https://github.com/treshepard/muse-desktop-windows) by [Tré Shepard](https://www.youtube.com/@ShepardBrosFilms) (Shepard Bros Films). The upstream project is MIT-licensed. Tré's original work, including the v2.3.1 release this tree starts from, is the foundation; see [LICENSE](LICENSE) for both copyright notices.
