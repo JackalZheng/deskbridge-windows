@@ -25,13 +25,16 @@ public sealed class MainForm : Form
 
     private BridgeServer? _bridge;
     private NotifyIcon? _tray;
+    private bool _startHidden;
+    private bool _everShown;
     private System.Windows.Forms.Timer? _clipboardTimer;
     private Button _btnBack = null!;
     private Button _btnForward = null!;
     private Label _urlLabel = null!;
 
-    public MainForm()
+    public MainForm(bool startHidden = false)
     {
+        _startHidden = startHidden;
         Text = "DeskBridge";
         Width = 1240;
         Height = 820;
@@ -46,7 +49,34 @@ public sealed class MainForm : Form
         RestoreSavedBounds();
 
         Load += OnLoad;
+        Shown += (_, _) => _everShown = true;
         FormClosing += OnClosing;
+
+        if (_startHidden)
+        {
+            // Create the window handle now so closing from the tray works even
+            // though the window is never shown (Load, and with it the WebView,
+            // waits for the first time the window is opened).
+            _ = Handle;
+        }
+    }
+
+    // --minimized: the app starts in the tray with the bridge running and no
+    // window. "Open DeskBridge window" in the tray menu shows it.
+    protected override void SetVisibleCore(bool value)
+    {
+        base.SetVisibleCore(_startHidden ? false : value);
+    }
+
+    private void ShowMainWindow()
+    {
+        _startHidden = false;
+        Show();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        Activate();
     }
 
     // ---------- Navigation (v2.3, Opera GX style) ----------
@@ -285,6 +315,7 @@ public sealed class MainForm : Form
     private void SetupTray()
     {
         var menu = new ContextMenuStrip();
+        menu.Items.Add("Open DeskBridge window", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Bridge status…", null, (_, _) => ShowBridgeStatus());
         menu.Items.Add(new ToolStripSeparator());
         var pauseItem = new ToolStripMenuItem("Pause bridge");
@@ -330,7 +361,7 @@ public sealed class MainForm : Form
         {
             Text = "DeskBridge",
             Width = 560,
-            Height = 430,
+            Height = 470,
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
@@ -394,10 +425,36 @@ public sealed class MainForm : Form
             var ts = addresses.FirstOrDefault(a => !a.Contains("127.0.0.1"));
             Clipboard.SetText(ts ?? addresses[0]);
         };
+        var autoStart = new CheckBox
+        {
+            Text = "Start DeskBridge when I sign in to Windows (hidden in the tray)",
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            Padding = new Padding(10, 0, 0, 0),
+            Checked = AutoStart.IsEnabled(),
+        };
+        var updatingAutoStart = false;
+        autoStart.CheckedChanged += (_, _) =>
+        {
+            if (updatingAutoStart) return;
+            try
+            {
+                AutoStart.Set(autoStart.Checked);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(form, "Could not change this setting: " + ex.Message, "DeskBridge",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                updatingAutoStart = true;
+                autoStart.Checked = AutoStart.IsEnabled();
+                updatingAutoStart = false;
+            }
+        };
         form.Controls.Add(label);
+        form.Controls.Add(autoStart);
         form.Controls.Add(copyAddr);
         form.Controls.Add(copyToken);
-        form.ShowDialog(this);
+        form.ShowDialog(Visible ? this : null);
     }
 
     private void OnClosing(object? sender, FormClosingEventArgs e)
@@ -408,6 +465,9 @@ public sealed class MainForm : Form
             _bridge?.Dispose();
         }
         catch { }
+        // A window that was never shown (started with --minimized) has no
+        // position worth saving; keep the one from the last real session.
+        if (!_everShown) return;
         try
         {
             Directory.CreateDirectory(_dataDir);
