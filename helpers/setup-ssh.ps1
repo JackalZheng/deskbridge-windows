@@ -15,12 +15,21 @@
        default rule allows connections from Any address). Other rules that
        open TCP 22 are listed and warned about, not disabled automatically.
     4. Adds ONE public key (from -PublicKey, -PublicKeyFile, the clipboard,
-       or a prompt) to administrators_authorized_keys (target user is an
-       administrator; the file is restricted to Administrators and SYSTEM)
-       or to ~\.ssh\authorized_keys. A key that is already there is not
-       added twice. An existing file is backed up before it is changed.
-       The summary shows the key fingerprint, never the key itself.
-  It prints a summary at the end.
+       or a prompt) to the authorized_keys file sshd will actually read for
+       the target user. That path comes from sshd_config, including
+       "Match Group administrators" (typically
+       %ProgramData%\ssh\administrators_authorized_keys for an
+       administrator). A key already there is not added twice. An existing
+       file is backed up before it is changed. Keys found in the unused
+       user file (~\.ssh\authorized_keys) are reported and can be copied
+       (the original is never deleted automatically).
+    5. Verifies the file ACL (Administrators and SYSTEM only on the
+       administrators file; no write access for others on a user file),
+       prints fingerprints, and shows what to enter in Muse (Tailscale
+       IPv4, port 22, Windows username, fingerprint). The username field
+       must not contain a key.
+  It prints a summary at the end. -Diagnose is a read-only report of the
+  same key-file rules plus recent OpenSSH/Operational events.
 
 .PARAMETER PublicKey
   One public key line: ssh-ed25519 / ssh-rsa / ecdsa-sha2-* followed by the key data.
@@ -50,6 +59,28 @@
 .PARAMETER NoPrompt
   Never ask anything and do not wait for Enter at the end. Does not read the
   clipboard unless -Clipboard is also passed.
+
+.PARAMETER Diagnose
+  Read-only diagnostics: the authorized_keys file sshd will read, keys in
+  the wrong file, recent OpenSSH/Operational events (key pasted as the
+  username, connections closed before authentication), and the Muse
+  connection summary. Changes nothing. Does not need elevation.
+
+.PARAMETER MigrateWrongKeys
+  If public keys are found in a file sshd will not read for this account
+  (for example ~\.ssh\authorized_keys when the user is an administrator),
+  copy the missing ones into the effective file. The original file is left
+  in place. A real run still needs elevation when the destination is
+  administrators_authorized_keys.
+
+.PARAMETER IdentityFile
+  Optional path to a local private key for a loopback self-test
+  (`ssh -o BatchMode=yes -o PreferredAuthentications=publickey` to
+  127.0.0.1). The script passes the path to ssh and never prints the key
+  material. There is no default path; Muse's private key is never read.
+
+.PARAMETER SshdConfigPath
+  Read this sshd_config instead of %ProgramData%\ssh\sshd_config (tests).
 #>
 [CmdletBinding()]
 param(
@@ -60,7 +91,11 @@ param(
     [Alias('WhatIf')][switch]$DryRun,
     [switch]$KeysOnly,
     [string]$AuthorizedKeysPath,
-    [switch]$NoPrompt
+    [switch]$NoPrompt,
+    [switch]$Diagnose,
+    [switch]$MigrateWrongKeys,
+    [string]$IdentityFile,
+    [string]$SshdConfigPath
 )
 
 Set-StrictMode -Version 2.0
@@ -727,16 +762,570 @@ function Resolve-PublicKeyInput {
     return $null
 }
 
+function Get-SshdConfigPath {
+    if (-not [string]::IsNullOrWhiteSpace($SshdConfigPath)) { return $SshdConfigPath }
+    return (Join-Path $env:ProgramData 'ssh\sshd_config')
+}
+
+function Expand-SshdAuthorizedKeysPath([string]$Token, [string]$ProfilePath) {
+    if ([string]::IsNullOrWhiteSpace($Token)) { return $Token }
+    $t = $Token.Trim().Trim('"').Trim("'")
+    if ($env:ProgramData) { $t = $t -replace '__PROGRAMDATA__', $env:ProgramData }
+    if ($env:ProgramFiles) { $t = $t -replace '__PROGRAMFILES__', $env:ProgramFiles }
+    $t = $t -replace '/', '\'
+    if ($t.StartsWith('~')) {
+        $rest = $t.Substring(1).TrimStart('\')
+        $t = if ($rest) { Join-Path $ProfilePath $rest } else { $ProfilePath }
+    } elseif (-not [IO.Path]::IsPathRooted($t)) {
+        $t = Join-Path $ProfilePath $t
+    }
+    try { return [IO.Path]::GetFullPath($t) } catch { return $t }
+}
+
+function Test-SshdMatchApplies([string[]]$Tokens, $Target, [bool]$TargetIsAdmin) {
+    # Tokens are the words after "Match". Conditions are AND-ed.
+    # Known kinds: User, Group, Host, Address, LocalAddress, LocalPort (Host/Address ignored here and treated as not matched unless '*').
+    $Tokens = @($Tokens)
+    if ($Tokens.Count -lt 2) { return $false }
+    $i = 0
+    while ($i -lt $Tokens.Count) {
+        $kind = $Tokens[$i]
+        $i++
+        if ($i -ge $Tokens.Count) { return $false }
+        $value = $Tokens[$i]
+        $i++
+        if ($kind -ieq 'User') {
+            $sam = ($Target.Name -split '\\')[-1]
+            $full = $Target.Name
+            if ($value -ne '*' -and $value -ne $sam -and $value -ne $full -and $value -ne "$env:COMPUTERNAME\$sam") { return $false }
+        } elseif ($kind -ieq 'Group') {
+            if ($value -eq '*' ) { continue }
+            if ($value -eq 'administrators' -or $value -eq 'Administrators') {
+                if (-not $TargetIsAdmin) { return $false }
+            } else {
+                $inGroup = $false
+                try {
+                    $members = Get-LocalGroupMember -Group $value -ErrorAction Stop
+                    if ($members | Where-Object { $_.SID -and $_.SID.Value -eq $Target.Sid.Value }) { $inGroup = $true }
+                } catch { }
+                if (-not $inGroup) { return $false }
+            }
+        } elseif ($kind -ieq 'Host' -or $kind -ieq 'Address' -or $kind -ieq 'LocalAddress') {
+            if ($value -ne '*') { return $false }
+        }
+        # LocalPort and unknown kinds: ignore (do not reject)
+    }
+    return $true
+}
+
+function Get-SshdConfigDirectives([string]$ConfigPath) {
+    $result = New-Object System.Collections.Generic.List[object]
+    if (-not (Test-Path -LiteralPath $ConfigPath)) { return @() }
+    $lines = @()
+    try { $lines = [IO.File]::ReadAllLines($ConfigPath) } catch { return @() }
+    foreach ($raw in $lines) {
+        $line = $raw.Trim()
+        if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+        $hash = $line.IndexOf('#')
+        if ($hash -gt 0) { $line = $line.Substring(0, $hash).TrimEnd() }
+        $parts = @(($line -split '\s+') | Where-Object { $_ })
+        if ($parts.Count -eq 0) { continue }
+        $result.Add([pscustomobject]@{ Keyword = $parts[0]; Tokens = @($parts | Select-Object -Skip 1) })
+    }
+    if ($result.Count -eq 0) { return @() }
+    return @($result.ToArray())
+}
+
+function Get-EffectiveAuthorizedKeysInfo($Target, [bool]$TargetIsAdmin) {
+    $profilePath = $null
+    try { $profilePath = Get-ProfilePath $Target.Sid } catch { $profilePath = $env:USERPROFILE }
+    $defaultRel = '.ssh\authorized_keys'
+    $userFile = Join-Path $profilePath $defaultRel
+    $adminFile = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+    $configPath = Get-SshdConfigPath
+    $globalPaths = @($defaultRel)
+    $hadGlobal = $false
+    $matchPaths = $null
+    $matchSource = $null
+    $inMatch = $false
+    $matchApplies = $false
+    foreach ($d in @(Get-SshdConfigDirectives $configPath)) {
+        if ($d.Keyword -ieq 'Match') {
+            $inMatch = $true
+            $matchApplies = Test-SshdMatchApplies $d.Tokens $Target $TargetIsAdmin
+            continue
+        }
+        if ($d.Keyword -ine 'AuthorizedKeysFile') { continue }
+        $paths = @($d.Tokens)
+        if (-not $inMatch) {
+            $hadGlobal = $true
+            $globalPaths = $paths
+        } elseif ($matchApplies) {
+            $matchPaths = $paths
+            $matchSource = 'sshd_config Match ' + ($d.Tokens -join ' ')
+        }
+    }
+    if ($null -ne $matchPaths) {
+        $rawPaths = $matchPaths
+        $source = $matchSource
+        # $matchSource was set from AuthorizedKeysFile tokens; use the Match line instead if we stored it.
+        if ([string]::IsNullOrWhiteSpace($source) -or $source -eq 'sshd_config Match ') {
+            $source = 'sshd_config Match'
+        }
+    } elseif ($hadGlobal) {
+        $rawPaths = $globalPaths
+        $source = 'sshd_config AuthorizedKeysFile'
+    } else {
+        $rawPaths = $globalPaths
+        $source = 'OpenSSH default (.ssh/authorized_keys)'
+    }
+    # Prefer describing the Match that supplied the path:
+    if ($null -ne $matchPaths) {
+        $source = 'sshd_config Match Group/User (AuthorizedKeysFile)'
+        foreach ($d in @(Get-SshdConfigDirectives $configPath)) {
+            if ($d.Keyword -eq 'Match' -and (Test-SshdMatchApplies $d.Tokens $Target $TargetIsAdmin)) {
+                $source = 'sshd_config Match ' + ($d.Tokens -join ' ')
+            }
+        }
+    }
+    $effective = @()
+    foreach ($raw in @($rawPaths)) {
+        $effective += Expand-SshdAuthorizedKeysPath $raw $profilePath
+    }
+    if ($effective.Count -eq 0) {
+        $effective = @(Expand-SshdAuthorizedKeysPath $defaultRel $profilePath)
+    }
+    return [pscustomobject]@{
+        ConfigPath     = $configPath
+        ConfigExists   = [bool](Test-Path -LiteralPath $configPath)
+        Source         = $source
+        EffectivePath  = $effective[0]
+        EffectivePaths = $effective
+        UserFile       = $userFile
+        AdminFile      = $adminFile
+        ProfilePath    = $profilePath
+    }
+}
+
+function Get-AclGrantSidsForKeyFile([string]$Path, $Target, [bool]$TargetIsAdmin, $Info) {
+    $adminFile = $false
+    if ($Info -and $Info.AdminFile -and (([string]$Path).ToLowerInvariant() -eq ([string]$Info.AdminFile).ToLowerInvariant())) {
+        $adminFile = $true
+    }
+    if ($adminFile -or ($TargetIsAdmin -and $Path -like '*\administrators_authorized_keys')) {
+        return @($AdminsSid, $SystemSid)
+    }
+    return @($Target.Sid.Value, $SystemSid, $AdminsSid)
+}
+
+function Get-PublicKeysFromFile([string]$Path) {
+    $list = New-Object System.Collections.Generic.List[object]
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    $text = $null
+    try { $text = [IO.File]::ReadAllText($Path) } catch { return @() }
+    foreach ($row in ($text -split "`r?`n")) {
+        $line = $row.Trim()
+        if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+        if ($null -ne (Test-PublicKeyLine $line)) { continue }
+        $parts = $line -split '\s+', 3
+        $fp = Get-KeyFingerprint $line
+        $list.Add([pscustomobject]@{
+            Identity    = "$($parts[0]) $($parts[1])"
+            Fingerprint = $fp
+            Line        = $line
+        })
+    }
+    if ($list.Count -eq 0) { return @() }
+    return @($list.ToArray())
+}
+
+function Format-FingerprintList($Keys) {
+    $fps = @($Keys | ForEach-Object { if ($_.Fingerprint) { $_.Fingerprint } else { '(fingerprint not available)' } })
+    return ($fps -join '; ')
+}
+
+function Get-WrongFileKeyReport($Info) {
+    $report = [pscustomobject]@{
+        HasWrongFile = $false
+        WrongPath    = $null
+        EffectivePath = $null
+        Keys         = @()
+        AlreadyInEffective = @()
+        MissingFromEffective = @()
+        CouldReadEffective = $true
+        Message      = $null
+    }
+    if (-not $Info) { return $report }
+    $userFile = $Info.UserFile
+    $effective = $Info.EffectivePath
+    $report.EffectivePath = $effective
+    if ([string]::IsNullOrWhiteSpace($userFile) -or [string]::IsNullOrWhiteSpace($effective)) { return $report }
+    $normUser = $userFile.TrimEnd('\')
+    $normEff = $effective.TrimEnd('\')
+    if ([string]::Equals($normUser, $normEff, [StringComparison]::OrdinalIgnoreCase)) { return $report }
+    if (-not (Test-Path -LiteralPath $userFile)) { return $report }
+    $wrongKeys = @(Get-PublicKeysFromFile $userFile)
+    if ($wrongKeys.Count -eq 0) { return $report }
+    $report.HasWrongFile = $true
+    $report.WrongPath = $userFile
+    $report.Keys = $wrongKeys
+    $effectiveKeys = @()
+    if (Test-Path -LiteralPath $effective) {
+        try {
+            $effectiveKeys = @(Get-PublicKeysFromFile $effective)
+        } catch {
+            $report.CouldReadEffective = $false
+        }
+        # Get-PublicKeysFromFile swallows read errors and returns empty - detect permission
+        try {
+            [void][IO.File]::ReadAllText($effective)
+        } catch {
+            $report.CouldReadEffective = $false
+            $effectiveKeys = @()
+        }
+    }
+    $effIds = @($effectiveKeys | ForEach-Object { $_.Identity })
+    foreach ($k in $wrongKeys) {
+        if ($report.CouldReadEffective -and ($effIds -contains $k.Identity)) {
+            $report.AlreadyInEffective += $k
+        } else {
+            $report.MissingFromEffective += $k
+        }
+    }
+    $fps = Format-FingerprintList $wrongKeys
+    $report.Message = "sshd will not read $userFile for this account; it reads $effective ($($Info.Source)). Found $($wrongKeys.Count) key(s) in the unused file: $fps"
+    return $report
+}
+
+function Test-AuthorizedKeysFileAcl([string]$Path, [switch]$AdministratorsFile) {
+    $result = [pscustomobject]@{
+        Ok      = $false
+        Detail  = $null
+        Readable = $false
+    }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        $result.Detail = 'file does not exist yet'
+        return $result
+    }
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $result.Readable = $true
+    } catch {
+        $result.Detail = "could not read the ACL: $($_.Exception.Message)"
+        return $result
+    }
+    $allowedAdmin = @($AdminsSid, $SystemSid)
+    $bad = New-Object System.Collections.Generic.List[string]
+    $haveAdmin = $false
+    $haveSystem = $false
+    foreach ($ace in $acl.Access) {
+        $sid = $null
+        try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = [string]$ace.IdentityReference }
+        $rights = [string]$ace.FileSystemRights
+        $write = $rights -match 'Write|Modify|FullControl|CreateFiles|Delete|ChangePermissions|TakeOwnership'
+        if ($AdministratorsFile) {
+            if ($sid -eq $AdminsSid) { $haveAdmin = $true }
+            elseif ($sid -eq $SystemSid) { $haveSystem = $true }
+            elseif ($ace.AccessControlType -eq 'Allow') {
+                $bad.Add("$($ace.IdentityReference) ($rights)")
+            }
+        } else {
+            if ($ace.AccessControlType -ne 'Allow') { continue }
+            if ($sid -eq $AdminsSid -or $sid -eq $SystemSid) { continue }
+            if ($write -and $sid -ne $acl.Owner) {
+                # Also allow the target user; caller may pass owner
+                if ($rights -match 'Write|Modify|FullControl|CreateFiles') {
+                    # Users, Everyone, Authenticated Users, or other accounts with write
+                    $name = [string]$ace.IdentityReference
+                    if ($name -match 'Everyone|Authenticated Users|BUILTIN\\Users|NT AUTHORITY\\Authenticated Users') {
+                        $bad.Add("$name has write access ($rights)")
+                    } elseif ($sid -ne $acl.Owner.Translate([Security.Principal.SecurityIdentifier]).Value) {
+                        # other account with write - flag it
+                        $bad.Add("$name has write access ($rights)")
+                    }
+                }
+            }
+        }
+    }
+    if ($AdministratorsFile) {
+        if ($bad.Count -gt 0) {
+            $result.Detail = "sshd requires only Administrators and SYSTEM; also present: $($bad -join '; ')"
+            return $result
+        }
+        if (-not $haveAdmin -or -not $haveSystem) {
+            $result.Detail = 'sshd requires Administrators and SYSTEM on this file; one of those grants is missing'
+            return $result
+        }
+        $result.Ok = $true
+        $result.Detail = 'ACL allows only Administrators and SYSTEM'
+        return $result
+    }
+    if ($bad.Count -gt 0) {
+        $result.Detail = "others have write access: $($bad -join '; ')"
+        return $result
+    }
+    $result.Ok = $true
+    $result.Detail = 'ACL does not give write access to others'
+    return $result
+}
+
+function Write-KeyFileVerification([string]$Path, $Info, $Target) {
+    Write-Step 'Verifying the authorized_keys file sshd will read'
+    Add-Summary "Key file sshd will read for this account: $Path ($($Info.Source))"
+    if (Test-Path -LiteralPath $Path) {
+        $keys = @()
+        $readOk = $true
+        try { $keys = @(Get-PublicKeysFromFile $Path) } catch { $readOk = $false }
+        try { [void][IO.File]::ReadAllText($Path) } catch { $readOk = $false }
+        if (-not $readOk) {
+            Add-Summary "Key file: exists but could not be read without administrator rights (cannot list fingerprints)"
+        } elseif ($keys.Count -eq 0) {
+            Add-Summary "Key file: exists but has no usable public key lines"
+        } else {
+            Add-Summary ("Key file fingerprints: " + (Format-FingerprintList $keys))
+        }
+    } else {
+        Add-Summary "Key file: $Path does not exist yet"
+    }
+    $isAdminFile = [string]::Equals($Path, $Info.AdminFile, [StringComparison]::OrdinalIgnoreCase)
+    $acl = Test-AuthorizedKeysFileAcl $Path -AdministratorsFile:$isAdminFile
+    if ($acl.Ok) {
+        Add-Summary "Key file ACL: $($acl.Detail)"
+    } elseif ($acl.Detail) {
+        Add-Summary "WARNING: Key file ACL: $($acl.Detail)"
+    }
+}
+
+function Invoke-MigrateWrongKeys($Info, $Report, $Target, [bool]$TargetIsAdmin) {
+    if (-not $Report.HasWrongFile) { return }
+    $dest = $Info.EffectivePath
+    $toCopy = @($Report.MissingFromEffective)
+    if (-not $Report.CouldReadEffective) {
+        $toCopy = @($Report.Keys)
+    }
+    if ($toCopy.Count -eq 0) {
+        Add-Summary ("Wrong-file keys: already present in $dest (left $($Report.WrongPath) unchanged). Fingerprints: " + (Format-FingerprintList $Report.AlreadyInEffective))
+        return
+    }
+    $grant = Get-AclGrantSidsForKeyFile $dest $Target $TargetIsAdmin $Info
+    $fps = Format-FingerprintList $toCopy
+    Write-Host "Will copy $($toCopy.Count) key(s) from $($Report.WrongPath) to $dest (original file will not be deleted). Fingerprints: $fps"
+    if (Test-Path -LiteralPath $dest) {
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $backup = "$dest.bak-$stamp"
+        Invoke-Change "back up $dest to $backup before migrating keys" {
+            Copy-Item -LiteralPath $dest -Destination $backup -Force
+        }
+        Add-Summary ("Key: " + (Get-Phrase 'backed up' 'would back up') + " $dest to $backup before migrating")
+    }
+    foreach ($k in $toCopy) {
+        Add-KeyToFile $dest $k.Line $grant
+    }
+    Add-Summary ("Wrong-file keys: " + (Get-Phrase 'copied' 'would copy') + " $($toCopy.Count) key(s) to $dest and left $($Report.WrongPath) unchanged. Fingerprints: $fps")
+}
+
+function Get-TailscaleExePath {
+    foreach ($folder in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ([string]::IsNullOrWhiteSpace($folder)) { continue }
+        $c = Join-Path $folder 'Tailscale\tailscale.exe'
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    $cmd = Get-Command tailscale -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    return $null
+}
+
+function Get-MuseHostAddress {
+    $exe = Get-TailscaleExePath
+    if ($exe) {
+        try {
+            $output = & $exe ip -4 2>&1
+            $ips = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.' })
+            if ($ips.Count -gt 0) { return $ips }
+        } catch { }
+    }
+    return @(Get-TailnetAddress)
+}
+
+function Write-MuseConnectionHelp($Target, [string]$Fingerprint) {
+    $addresses = @(Get-MuseHostAddress)
+    $userName = ($Target.Name -split '\\')[-1]
+    Write-Host ''
+    Write-Host '=== What to enter in Muse ==='
+    if ($addresses.Count -gt 0) {
+        Write-Host "  Host:     $($addresses[0])"
+    } else {
+        Write-Host '  Host:     (no Tailscale IPv4 yet - connect Tailscale first)'
+    }
+    Write-Host '  Port:     22'
+    Write-Host "  Username: $userName"
+    if (-not [string]::IsNullOrWhiteSpace($Fingerprint)) {
+        Write-Host "  Key fingerprint (for you to check; this is not a Muse field): $Fingerprint"
+    }
+    Write-Host ''
+    Write-Host '  Username must be the Windows account name only.'
+    Write-Host '  Do not paste a public key (a line starting with ssh-ed25519, ssh-rsa or ecdsa-sha2-) into the Username field.'
+}
+
+function Redact-SshLogLine([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $Text }
+    $t = [regex]::Replace($Text, 'AAAA[A-Za-z0-9+/=]+', '[REDACTED-KEY]')
+    $t = $t -replace '\s+', ' '
+    return $t.Trim()
+}
+
+function Test-LogLooksLikeKeyAsUsername([string]$Text) {
+    return [bool]($Text -match 'Invalid user ssh-(ed25519|rsa|dss)\b' -or $Text -match 'Invalid user ecdsa-sha2-' -or $Text -match 'Invalid user sk-ssh-' -or $Text -match 'Failed password for invalid user ssh-')
+}
+
+function Invoke-LocalPublicKeySelfTest($Target, [string]$IdentityFile) {
+    if ([string]::IsNullOrWhiteSpace($IdentityFile)) { return }
+    if (-not (Test-Path -LiteralPath $IdentityFile)) {
+        Add-Summary "Self-test: skipped (identity file not found: $IdentityFile)"
+        return
+    }
+    $ssh = Join-Path $OpenSshDir 'ssh.exe'
+    if (-not (Test-Path -LiteralPath $ssh)) {
+        Add-Summary 'Self-test: skipped (ssh.exe was not found)'
+        return
+    }
+    $userName = ($Target.Name -split '\\')[-1]
+    $hostName = '127.0.0.1'
+    Write-Step "Optional local public-key self-test (ssh to $hostName as $userName, identity file path only; the key material is not printed)"
+    if ($DryRun) {
+        Write-Host "[dry-run] would: ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -i <identity-file> -p 22 $userName@$hostName"
+        Add-Summary "Self-test: would run a local public-key SSH to $userName@$hostName (BatchMode); identity file not read by this script"
+        return
+    }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -o UserKnownHostsFile=NUL -o StrictHostKeyChecking=no -o ConnectTimeout=8 -i $IdentityFile -p 22 -l $userName $hostName "echo deskbridge-ssh-ok" 2>&1 | Out-String
+        $code = if (Test-Path variable:LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+    } catch {
+        $output = $_.Exception.Message
+        $code = 1
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    $safe = Redact-SshLogLine $output
+    # Never leave key material in the summary
+    $safe = [regex]::Replace($safe, 'AAAA[A-Za-z0-9+/=]+', '[REDACTED-KEY]')
+    if ($code -eq 0 -and $safe -match 'deskbridge-ssh-ok') {
+        Add-Summary "Self-test: local public-key SSH to $userName@$hostName succeeded"
+    } else {
+        $detail = @($safe -split ' ' | Where-Object { $_ }) 
+        $short = ($safe -split '[.;]' | Select-Object -First 1)
+        Add-Summary "WARNING: Self-test: local public-key SSH to $userName@$hostName failed (exit $code). $short"
+    }
+}
+
+function Invoke-Diagnose($Target, [bool]$TargetIsAdmin) {
+    Write-Host '=== DeskBridge SSH diagnostics (read-only, no changes) ==='
+    Write-Host "Target user: $($Target.Name) ($(if ($TargetIsAdmin) { 'administrator' } else { 'standard user' }))"
+    $info = Get-EffectiveAuthorizedKeysInfo $Target $TargetIsAdmin
+    if ($info.ConfigExists) {
+        Write-Host "sshd_config: $($info.ConfigPath)"
+    } else {
+        Write-Host "sshd_config: $($info.ConfigPath) (not found; using OpenSSH defaults)"
+    }
+    Write-Host "sshd will read: $($info.EffectivePath)"
+    Write-Host "  because: $($info.Source)"
+    if (-not [string]::Equals($info.EffectivePath, $info.UserFile, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Host "user file (not used for this account): $($info.UserFile)"
+    }
+
+    $wrong = Get-WrongFileKeyReport $info
+    if ($wrong.HasWrongFile) {
+        Write-Host ''
+        Write-Host 'WARNING: keys in the wrong file'
+        Write-Host "  $($wrong.Message)"
+        Add-Summary ("WARNING: " + $wrong.Message)
+        if ($wrong.CouldReadEffective -eq $false) {
+            Write-Host "  Could not read $($info.EffectivePath) without administrator rights, so those keys could not be compared."
+        }
+    } else {
+        Write-Host 'Wrong-file check: no public keys found in an unused authorized_keys file.'
+        Add-Summary 'Wrong-file check: no public keys found in an unused authorized_keys file'
+    }
+
+    if (Test-Path -LiteralPath $info.EffectivePath) {
+        $acl = Test-AuthorizedKeysFileAcl $info.EffectivePath -AdministratorsFile:([string]::Equals($info.EffectivePath, $info.AdminFile, [StringComparison]::OrdinalIgnoreCase))
+        Write-Host "Effective file ACL: $($acl.Detail)"
+        $keys = @(Get-PublicKeysFromFile $info.EffectivePath)
+        try { [void][IO.File]::ReadAllText($info.EffectivePath) } catch { $keys = @(); Write-Host 'Effective file: exists but could not be read without administrator rights.' }
+        if ($keys.Count -gt 0) {
+            Write-Host ("Effective file fingerprints: " + (Format-FingerprintList $keys))
+        }
+    } else {
+        Write-Host "Effective file does not exist yet: $($info.EffectivePath)"
+        Add-Summary "WARNING: the authorized_keys file sshd will read does not exist: $($info.EffectivePath)"
+    }
+
+    Write-Host ''
+    Write-Host 'Recent OpenSSH/Operational events:'
+    $since = (Get-Date).AddDays(-1)
+    $events = @()
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -ErrorAction Stop | Sort-Object TimeCreated)
+    } catch {
+        Write-Host "  Could not read the OpenSSH/Operational log: $($_.Exception.Message)"
+        Add-Summary "Diagnostics: could not read OpenSSH/Operational ($($_.Exception.Message))"
+    }
+    if ($events.Count -eq 0) {
+        Write-Host '  (no events in the last 24 hours)'
+    }
+    $keyAsUser = 0
+    $closedBeforeAuth = 0
+    $accepted = 0
+    foreach ($e in $events) {
+        $msg = if ($e.Message) { $e.Message } else { '' }
+        $redacted = Redact-SshLogLine $msg
+        $flag = ''
+        if (Test-LogLooksLikeKeyAsUsername $msg) {
+            $keyAsUser++
+            $flag = '  [KEY PASTED AS USERNAME] '
+        } elseif ($msg -match 'Accepted publickey') {
+            $accepted++
+            $flag = '  [ACCEPTED] '
+        } elseif ($msg -match '\[preauth\]' -or ($msg -match 'Connection closed by' -and $msg -notmatch 'disconnected by user' -and $msg -notmatch 'Accepted')) {
+            $closedBeforeAuth++
+            $flag = '  [CLOSED BEFORE AUTH] '
+        }
+        if ($flag -or $msg -match 'Invalid user|Failed |Accepted publickey|Connection closed|banner exchange') {
+            Write-Host ("  {0:HH:mm:ss} {1}{2}" -f $e.TimeCreated, $flag, $redacted)
+        }
+    }
+    if ($keyAsUser -gt 0) {
+        Add-Summary "WARNING: OpenSSH log: $keyAsUser event(s) where a public key was pasted into the Username field (Invalid user ssh-...). Use the Windows account name as Username."
+    }
+    if ($closedBeforeAuth -gt 0) {
+        Add-Summary "WARNING: OpenSSH log: $closedBeforeAuth connection(s) closed before authentication. Often a missing or ignored authorized key (wrong file), or a key pasted as the username."
+    }
+    if ($accepted -gt 0) {
+        Add-Summary "OpenSSH log: $accepted public-key authentication(s) succeeded in the last 24 hours (fingerprints only, from the log)."
+    }
+    Write-MuseConnectionHelp $Target $null
+}
+
 function Invoke-Setup {
+    $target = Resolve-Target
+    $targetIsAdmin = Test-TargetIsAdmin $target.Sid
+    if ($Diagnose) {
+        Invoke-Diagnose $target $targetIsAdmin
+        return
+    }
+
     if ($DryRun) { Write-Host 'DRY RUN: nothing will be changed.' }
     $needsAdmin = -not $DryRun -and -not ($KeysOnly -and $AuthorizedKeysPath)
     if ($needsAdmin -and -not (Test-Elevated)) {
         throw 'This needs an elevated PowerShell (Run as administrator). DeskBridge''s Setup window starts it that way for you.'
     }
 
-    $target = Resolve-Target
-    $targetIsAdmin = Test-TargetIsAdmin $target.Sid
     Write-Host "Target user: $($target.Name) ($(if ($targetIsAdmin) { 'administrator' } else { 'standard user' }))"
+    $keyInfo = Get-EffectiveAuthorizedKeysInfo $target $targetIsAdmin
+    Write-Host "sshd will read authorized keys from: $($keyInfo.EffectivePath)"
+    Write-Host "  because: $($keyInfo.Source)"
 
     # Resolve and validate the key first, so a typo is caught before anything is changed.
     $script:PublicKey = Resolve-PublicKeyInput
@@ -815,40 +1404,56 @@ function Invoke-Setup {
     }
 
     Write-Step 'Authorized key'
+    if ($AuthorizedKeysPath) {
+        $keyPath = $AuthorizedKeysPath
+    } else {
+        $keyPath = $keyInfo.EffectivePath
+    }
+    $grant = Get-AclGrantSidsForKeyFile $keyPath $target $targetIsAdmin $keyInfo
+
     if (-not $haveKey) {
         Add-Summary 'Key: none added (run this again with the key when you have it)'
     } else {
-        if ($AuthorizedKeysPath) {
-            $keyPath = $AuthorizedKeysPath
-        } elseif ($targetIsAdmin) {
-            $keyPath = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
-        } else {
-            $keyPath = Join-Path (Join-Path (Get-ProfilePath $target.Sid) '.ssh') 'authorized_keys'
-        }
-        if ($targetIsAdmin) {
-            $grant = @($AdminsSid, $SystemSid)
-        } else {
-            $grant = @($target.Sid.Value, $SystemSid, $AdminsSid)
-        }
         Add-KeyToFile $keyPath $PublicKey $grant
     }
 
-    if (-not $KeysOnly) { Invoke-SshdConfigTest }
+    Write-Step 'Checking for keys in a file sshd will not read'
+    $wrong = Get-WrongFileKeyReport $keyInfo
+    if ($wrong.HasWrongFile) {
+        Write-Host $wrong.Message
+        Add-Summary ("WARNING: " + $wrong.Message)
+        $doMigrate = [bool]$MigrateWrongKeys
+        if (-not $NoPrompt) {
+            $ans = Read-Host "Copy these key(s) to $($keyInfo.EffectivePath)? The original file will be left as is. [Y/n]"
+            if ([string]::IsNullOrWhiteSpace($ans) -or $ans -match '^[Yy]') { $doMigrate = $true }
+        } elseif ($DryRun -and -not $MigrateWrongKeys) {
+            Write-Host '[dry-run] would: offer to copy those key(s) into the file sshd reads (pass -MigrateWrongKeys to include the copy)'
+            Add-Summary "Wrong-file keys: would offer to copy them to $($keyInfo.EffectivePath) (original file left unchanged); pass -MigrateWrongKeys to include that copy"
+        }
+        if ($doMigrate) {
+            Invoke-MigrateWrongKeys $keyInfo $wrong $target $targetIsAdmin
+        }
+    } else {
+        Add-Summary 'Wrong-file check: no public keys found in an unused authorized_keys file'
+    }
 
-    $addresses = @(Get-TailnetAddress)
+    Write-KeyFileVerification $keyPath $keyInfo $target
+    if (-not $KeysOnly) { Invoke-SshdConfigTest }
+    if (-not [string]::IsNullOrWhiteSpace($IdentityFile)) {
+        Invoke-LocalPublicKeySelfTest $target $IdentityFile
+    }
+
+    $fpForHelp = $null
+    if ($haveKey) { $fpForHelp = Get-KeyFingerprint $PublicKey }
+
     Write-Host ''
     Write-Host '=== DeskBridge SSH setup summary ==='
     if ($DryRun) { Write-Host '(dry run: nothing was changed)' }
     foreach ($line in $Summary) { Write-Host " - $line" }
-    $userName = ($target.Name -split '\\')[-1]
-    if ($addresses.Count -gt 0) {
-        Write-Host ''
-        Write-Host "Your Muse connects with:  ssh $userName@$($addresses[0])"
-    } else {
-        Write-Host ''
-        Write-Host 'No Tailscale address found yet: connect Tailscale first, then your Muse can reach this PC.'
-    }
+    Write-MuseConnectionHelp $target $fpForHelp
 }
+
+
 
 $exitCode = 0
 $oldProgress = $ProgressPreference

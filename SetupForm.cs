@@ -34,6 +34,7 @@ internal sealed class SetupForm : Form
         ("tailscale_connected", "Tailscale is connected"),
         ("bridge_listening", "DeskBridge is listening"),
         ("sshd", "OpenSSH Server (sshd) is running"),
+        ("ssh_authorized_keys", "sshd will read Muse's key from the right file"),
     };
 
     public SetupForm(BridgeServer? bridge)
@@ -76,7 +77,7 @@ internal sealed class SetupForm : Form
         heading.Margin = new Padding(0, 0, 0, 6);
         var intro = Wrapped(
             "Your Muse reaches this PC over Tailscale, a private network. " +
-            "Green means ready; red shows what is missing. Nothing changes until you press a button.",
+            "Green means ready; orange is a warning; red shows what is missing. Nothing changes until you press a button.",
             648, RegularFont);
         intro.Margin = new Padding(0, 0, 0, 14);
         root.Controls.Add(heading);
@@ -154,7 +155,7 @@ internal sealed class SetupForm : Form
         _setupSsh.Click += (_, _) => RunSshSetup();
         root.Controls.Add(ActionRow(_setupSsh,
             "One Windows permission prompt, then paste the public key your Muse gave you. " +
-            "Turns on OpenSSH Server, opens port 22 to Tailscale only, and adds the key."));
+            "Turns on OpenSSH Server, opens port 22 to Tailscale only, and adds the key to the file sshd actually reads (not ~/.ssh/authorized_keys if this account is an administrator)."));
 
         var recheck = new Button { Text = "Re-check", Size = new Size(120, 32), Margin = new Padding(0) };
         recheck.Click += async (_, _) => await RefreshAsync(refreshAddresses: true);
