@@ -35,20 +35,20 @@ To run a build you trust:
 2. Double-click `DeskBridge.exe` and sign in with your Muse account. Sign-in is remembered.
 3. First run, expect two Windows prompts:
    - **SmartScreen** ("Windows protected your PC") — the app is unsigned, so click **More info → Run anyway**.
-   - **Firewall** — do **not** allow the app on public or all private networks. The bridge currently listens on *every* network interface on port 8765. See the security warning below and [SETUP.md](SETUP.md).
+   - **Firewall** — you can click **Cancel**. The bridge listens only on `127.0.0.1` and your Tailscale address, so it needs no inbound firewall rule from public or private networks. See the security notes below and [SECURITY.md](SECURITY.md).
 
 ## Security — read this before enabling the bridge
 
 The bridge deliberately gives your Muse broad control of the PC it runs on: files, programs, and app automation. That is the point of the project, and it means the safety model matters.
 
-- **The listener is wider than it should be.** The bridge binds with `TcpListener(IPAddress.Any, 8765)`: it accepts connections on all interfaces (Wi-Fi, Ethernet, localhost, Tailscale), not only the tailnet. This is a known issue; tightening the bind is on the [roadmap](BRIDGE.md#known-issues--roadmap). Until that ships, restrict Windows Firewall so TCP port **8765** is allowed only from the Tailscale CGNAT range `100.64.0.0/10`. Loopback (`127.0.0.1`) is not filtered by Windows Firewall, so the recommended SSH-on-localhost path keeps working. Never port-forward 8765 or expose it to the internet. Commands are in [SETUP.md](SETUP.md).
-- **The token is the keys.** Treat `%LocalAppData%\DeskBridge\bridge-token.txt` like a password. Share it with your Muse through a secure channel, never in plain chat or a screenshot. `/exec/*` is full remote execution on this PC once a caller has the token.
+- **Who can connect.** The bridge binds only to `127.0.0.1` and the PC's own Tailscale addresses (`100.64.0.0/10`), and refuses any other peer, so your LAN and Wi-Fi cannot reach it. Browser pages cannot call it either (requests carrying an `Origin` header, or a foreign `Host`, are refused). Never port-forward 8765 or expose it to the internet. Details and residual risks are in [SECURITY.md](SECURITY.md).
+- **The token is the keys.** Treat `%LocalAppData%\DeskBridge\bridge-token.txt` like a password. Bridge status shows only a fingerprint; **Copy token** clears the clipboard after 60 s. Share it with your Muse through a secure channel, never in plain chat or a screenshot. `/exec/*` is full remote execution on this PC once a caller has the token.
 - **Pause is real.** If anything looks off, tray → Pause bridge (or close the app) stops all calls immediately, and the audit log shows everything that ran.
 - You are responsible for what you ask your agent to do with it. Start with read-only tasks (organize, report) before destructive ones.
 
 ## Quick start
 
-- **Just the app:** download or build, unzip, run, sign in. The bridge stays idle until you set it up, but port 8765 is already listening — apply the firewall rule above even if you are not using the bridge yet.
+- **Just the app:** download or build, unzip, run, sign in. The bridge stays idle until you set it up; it listens on loopback and Tailscale only, and every call except `/health` needs the token.
 - **The bridge:** follow [SETUP.md](SETUP.md) (~10 minutes, with your Muse helping). [BRIDGE.md](BRIDGE.md) documents the design, the exact endpoint list, request examples, and status codes.
 
 If you previously ran Muse Desktop for Windows, DeskBridge copies `%LocalAppData%\MuseDesktop` to `%LocalAppData%\DeskBridge` once on first launch (token, log, window position, WebView2 sign-in). The old folder is left in place as a backup. Details are in [SETUP.md](SETUP.md#data-folder).
@@ -56,6 +56,7 @@ If you previously ran Muse Desktop for Windows, DeskBridge copies `%LocalAppData
 ## Documentation
 
 - [SETUP.md](SETUP.md) — Tailscale, the SSH route, firewall, Resolve, Express, building from source
+- [SECURITY.md](SECURITY.md) — threat model, what is protected, residual risks, how to report a problem
 - [BRIDGE.md](BRIDGE.md) — bridge design, endpoints, examples, status codes, known limits, roadmap
 - [lua/README.md](lua/README.md) — DaVinci Resolve Free-edition Lua scripts
 - [CHANGELOG.md](CHANGELOG.md)

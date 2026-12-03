@@ -7,11 +7,12 @@ DeskBridge works with Muse (Meta). It is not affiliated with Meta.
 ## Architecture
 
 - The bridge is part of `DeskBridge.exe` — a raw `TcpListener` HTTP/JSON API on **port 8765** (no HttpListener URL-ACL admin hassle). It starts with the app and is controlled from the tray icon: status, pause/resume, open log, quit.
-- **Bind address (current behaviour):** `new TcpListener(IPAddress.Any, 8765)` in `BridgeServer.cs`. The process listens on **all interfaces**, not only Tailscale or localhost. That includes home Wi-Fi and any other NIC. Firewall the port as described in [SETUP.md](SETUP.md); tightening the bind is on the [roadmap](#known-issues--roadmap).
-- **Auth:** every call except `/health` requires `Authorization: Bearer <token>`. The comparison is an ordinary string equality check (`req.Auth != "Bearer " + Token`). The token is generated on first run (256-bit random) and stored in `%LocalAppData%\DeskBridge\bridge-token.txt`; the app's Bridge status window shows it with copy buttons. (If you are upgrading from Muse Desktop, see [SETUP.md — Data folder](SETUP.md#data-folder).)
-- **Audit:** every call is appended to `bridge-log.jsonl` in the same folder, including auth failures with a machine-readable reason (`no_token`, `surrogate_received`, `token_mismatch`) and SHA-256 token *fingerprints* (never the token itself). The log is not rotated.
+- **Bind address:** `127.0.0.1` always, plus every Tailscale IPv4 address (`100.64.0.0/10`) found on the PC; it never binds `0.0.0.0`. Tailscale addresses are re-scanned every 30 s, and `/info` and Bridge status list the addresses actually in use. Connections from any peer outside loopback or `100.64.0.0/10` are closed immediately. There is no LAN opt-in. See [SECURITY.md](SECURITY.md).
+- **Auth:** every call except `/health` requires `Authorization: Bearer <token>`. The comparison is constant-time (both sides are hashed with SHA-256, then `CryptographicOperations.FixedTimeEquals`). The token is generated on first run (256-bit random) and stored in `%LocalAppData%\DeskBridge\bridge-token.txt`, readable by your Windows user and SYSTEM only. Bridge status shows a fingerprint, not the token; **Copy token** clears the clipboard after 60 s. After 10 failed attempts from one peer within 60 s, that peer gets `429` for 60 s, even with the right token. (If you are upgrading from Muse Desktop, see [SETUP.md — Data folder](SETUP.md#data-folder).)
+- **Audit:** every call is appended to `bridge-log.jsonl` in the same folder with the peer address, route, status and a summary of the call. Free-form payloads (script text, file contents) are logged by length, never verbatim. Auth failures carry a machine-readable reason (`no_token`, `surrogate_received`, `token_mismatch`) and SHA-256 token *fingerprints* (never the token itself). The log rotates at 10 MB and keeps 5 archives (`bridge-log.jsonl.1` … `.5`).
 - **Pause:** when paused, everything except `/health` returns `423`.
-- **HTTP methods are not checked.** The server stores the request method but does not reject GET vs POST. Documentation below uses GET for `/health` and `/info` (no body required) and POST with a JSON body for the rest; any method will be routed the same way.
+- **Browser protections:** only `GET` and `POST` are accepted (`OPTIONS` gets `405`; no CORS headers are ever sent). A request carrying an `Origin` or `Sec-Fetch-*` header is refused with `403`, and so is a `Host` header other than `localhost`, this machine's name, or a loopback/Tailscale IP. This blocks CSRF and DNS rebinding from web pages; ordinary clients (curl, PowerShell, Python, SSH) send none of these headers and are unaffected.
+- **Request limits:** headers 32 KB / 100 lines and a 15 s deadline for the whole header block; bodies up to 64 MB with a 120 s deadline, read only after the caller is authenticated; `Transfer-Encoding` is refused; at most 32 concurrent connections. `DESKBRIDGE_PORT` (1024–65535) changes the port and `DESKBRIDGE_DATA_DIR` the data folder.
 - **Trailing slashes** are stripped (`/health/` is `/health`). An empty path is treated as `/health`.
 - **Destructive calls** (permanent delete, kill process) require `"confirm": true` in the JSON body. If it is missing or not the JSON boolean `true`, the bridge returns **HTTP 400** with an error message (see [Status codes](#status-codes)). Default file removal is the Recycle Bin.
 
@@ -19,7 +20,7 @@ Successful responses look like `{"ok":true,"data": ... }`. Failures look like `{
 
 ## How your Muse reaches it
 
-The intended network is a **private Tailscale tailnet** — no public internet exposure, no port forwarding. Because the process currently listens on all interfaces, the tailnet *intent* is not enforced by the bind; you must enforce it with the firewall.
+The intended network is a **private Tailscale tailnet** — no public internet exposure, no port forwarding. The bind enforces this: only loopback and Tailscale addresses are listened on, and other peers are refused.
 
 The reliable calling pattern (learned the hard way): connect to the PC over **SSH through the tailnet**, read the token from its file *on the PC*, and call `http://127.0.0.1:8765` locally. Some credential proxies fail to substitute stored bearer tokens on tunneled HTTP requests, which shows up in the log as a `surrogate_received` auth failure; the SSH route makes the token never leave the machine. See [SETUP.md](SETUP.md).
 
@@ -29,7 +30,7 @@ Routes below are taken from the `switch` tables in `BridgeServer.cs` and `Bridge
 
 **Status**
 
-- `GET /health` — no auth; liveness. `data` is `{ bridge, version, running, paused }`. `bridge` is `"deskbridge"` (it was `"muse"` in 2.3.1). `version` is the assembly version (2.4.0).
+- `GET /health` — no auth; liveness. `data` is `{ bridge, version, running, paused }`. `bridge` is `"deskbridge"` (it was `"muse"` in 2.3.1). `version` is the assembly version (2.5.0).
 - `GET /info` — auth required. Machine name, user, OS, arch, port, Tailscale addresses, well-known folders, drive list, Resolve detection, Express detection. Does not include the token.
 - `POST /log` — recent audit-log lines. Optional JSON field `count` (integer, default 50).
 
@@ -101,7 +102,7 @@ Invoke-RestMethod http://127.0.0.1:8765/health
 A successful body looks like:
 
 ```json
-{"ok":true,"data":{"bridge":"deskbridge","version":"2.4.0","running":true,"paused":false}}
+{"ok":true,"data":{"bridge":"deskbridge","version":"2.5.0","running":true,"paused":false}}
 ```
 
 **Info (auth required)**
@@ -145,19 +146,22 @@ try {
 
 ## Status codes
 
-Derived from `Dispatch` / `WriteResponse` / `RequireConfirm` in `BridgeServer.cs`. The JSON body is always `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`.
+Derived from `Preflight` / `Execute` / `WriteResponse` / `RequireConfirm` in `BridgeServer.cs`. The JSON body is always `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`.
 
 | HTTP | When |
 | --- | --- |
-| 200 | The route ran. `/health` always returns 200 when the process could parse the request, including while paused. |
-| 400 | A `BridgeException` with the default status, or any other thrown `Exception`. This includes missing JSON fields (`missing string field: …`), not-found paths, the 25 MB read cap, and **missing `"confirm": true`** (`permanent delete requires "confirm": true in the request` or `kill process requires "confirm": true in the request`). |
-| 401 | Auth failed. The HTTP message is always `missing or wrong bridge token`. The more specific category (`no_token`, `surrogate_received`, `token_mismatch`) is written only to the audit log and the status window, not to this response. |
+| 200 | The route ran. `/health` returns 200 for any allowed request, including while paused. |
+| 400 | A `BridgeException` with the default status, or any other thrown `Exception`. This includes missing JSON fields (`missing string field: …`), not-found paths, the 25 MB read cap, unsafe zip entries, and **missing `"confirm": true`**. Also malformed requests and `Transfer-Encoding`. |
+| 401 | Auth failed. The HTTP message is always `missing or wrong bridge token`. The specific category (`no_token`, `surrogate_received`, `token_mismatch`) is written only to the audit log and the status window. |
+| 403 | The request carries `Origin` or `Sec-Fetch-*` headers (`browser-originated requests are not allowed`), or its `Host` header is not `localhost`, the machine name, or a loopback/Tailscale IP. Checked before authentication, `/health` included. |
 | 404 | No matching route: `unknown endpoint: /…`. |
-| 423 | The bridge is paused (every path except `/health`): `bridge is paused on the laptop — resume it from the DeskBridge tray icon`. |
+| 405 | Any method other than GET or POST (including `OPTIONS`). |
+| 413 | `Content-Length` over 64 MB (authenticated callers only; unauthenticated callers get 401 first). |
+| 423 | The bridge is paused (every path except `/health`). |
+| 429 | The peer is locked out after repeated auth failures; the message says how many seconds to wait. |
+| 431 | The header block is too large (over 32 KB or 100 lines). |
 
-**Noted but unused:** `WriteResponse` has a reason phrase for HTTP 403 (`Forbidden`). Nothing in the current code returns 403.
-
-**No HTTP response at all:** if the request headers exceed 64 KB, or `Content-Length` exceeds 64 MB (`MaxBodyBytes`), or the request cannot be parsed, `ReadRequest` returns null and the connection is closed without a status line. There is no status code to document for that case.
+**No HTTP response at all:** connections from peers outside loopback / `100.64.0.0/10`, header blocks that do not finish within 15 s, and bodies that stall beyond their deadline are closed without a status line.
 
 Invalid JSON in the body is not rejected up front: the body is left unparsed (`req.Json` is null) and routes that need a field then fail with 400 `missing string field: …`.
 
@@ -168,10 +172,10 @@ Invalid JSON in the body is not rejected up front: the body is left unparsed (`r
 
 ## Known issues / roadmap
 
-These are documented so operators are not surprised. They are *not* fixed in 2.4.0.
+Fixed in 2.5.0: the all-interfaces bind, the non-constant-time token compare, the unrotated audit log, missing request limits, and browser (CSRF / DNS-rebinding) access. What remains is listed in [SECURITY.md](SECURITY.md#by-design-and-residual-risks); in short:
 
-- **Bind all interfaces.** The listener uses `IPAddress.Any`. A later change should bind only `127.0.0.1` and Tailscale `100.64.0.0/10` addresses by default.
-- **Token comparison** is ordinary string equality, not a fixed-time compare (`CryptographicOperations.FixedTimeEquals`).
-- **Audit log** (`bridge-log.jsonl`) grows without rotation.
-- **HTTP method** is not enforced; the GET/POST convention in this file is documentary only.
-- **403** is reserved in the reason-phrase table but never returned.
+- **A token holder has full control** of the PC as your Windows user (`/exec/*`, `/files/*` with no path sandbox, UNC paths).
+- **No TLS** (Tailscale encrypts the tailnet leg).
+- **No single-instance guard.**
+- **Windows clipboard history** may keep a copy of the token after **Copy token**.
+- **WebView2 SDK package** (1.0.2903.40) is older than the current release; the runtime itself updates through Windows.

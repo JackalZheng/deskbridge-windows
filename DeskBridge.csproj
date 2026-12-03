@@ -12,7 +12,7 @@
     <AssemblyName>DeskBridge</AssemblyName>
     <RootNamespace>MuseDesktop</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.4.0</Version>
+    <Version>2.5.0</Version>
     <Product>DeskBridge</Product>
     <Description>Desktop app for Muse (Meta) on Windows — muse.ai in its own window, plus DeskBridge for local files, Resolve and Adobe Express. Not affiliated with Meta.</Description>
   </PropertyGroup>

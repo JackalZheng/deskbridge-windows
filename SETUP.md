@@ -15,11 +15,11 @@ Muse's workspace needs to join the same tailnet. How that works depends on your 
 
 Then confirm the PC is reachable: open **Bridge status** (double-click the DeskBridge tray icon). It lists the bridge addresses — you want to see a `100.x.x.x` Tailscale address, not only `127.0.0.1`. If only `127.0.0.1` shows, Tailscale isn't connected yet; recheck Step 1.
 
-**Important:** seeing a Tailscale address in that window does *not* mean the bridge only listens there. The current build listens on all interfaces on port 8765. Apply the firewall rule in Step 3 before you treat the bridge as private.
+The bridge listens only on `127.0.0.1` and the Tailscale addresses shown there (it refuses other peers), so it is not reachable from your LAN or Wi-Fi. If Tailscale connects later, the new address is picked up within about 30 seconds.
 
 ## Step 3 — Hand over the token, the safe way (SSH on localhost)
 
-- The token is in Bridge status (**Copy token** button), and in `%LocalAppData%\DeskBridge\bridge-token.txt`. It unlocks the bridge, so **never paste it into plain chat, a screenshot, or a public note**.
+- The token is in `%LocalAppData%\DeskBridge\bridge-token.txt` (readable only by your Windows user). Bridge status shows just a fingerprint; its **Copy token** button copies the token and clears the clipboard after 60 s. It unlocks the bridge, so **never paste it into plain chat, a screenshot, or a public note**.
 - The pattern that works reliably: have your Muse connect to the PC over **SSH through the same tailnet**, read the token from that file *on the PC itself*, and call the bridge at `http://127.0.0.1:8765`. The token never travels.
 - Why not just send the token and call the bridge over the tailnet directly? That can work, but some secure-credential proxies fail to substitute stored bearer tokens on tunneled requests — the bridge then reports a `surrogate_received` auth failure in its log even though the token you stored was right. If you hit repeated `auth-fail` entries in `bridge-log.jsonl` with that reason, switch to the SSH route rather than re-sending the token.
 
@@ -98,9 +98,9 @@ New-NetFirewallRule -DisplayName "OpenSSH (Tailscale only)" `
 
 Leave the SSH service itself bound as default; the firewall is what stops non-tailnet clients.
 
-### 3d. Restrict port 8765 the same way
+### 3d. Port 8765 (optional extra firewall rule)
 
-The bridge listens on **all interfaces**. Loopback traffic to `127.0.0.1` is not filtered by Windows Firewall, so the SSH-on-localhost path keeps working. Add an allow rule for the tailnet only, and disable any earlier "allow this app on private networks" prompt you may have accepted:
+Since 2.5.0 the bridge binds only to `127.0.0.1` and Tailscale addresses and drops other peers, so no rule is needed to keep your LAN out. If you want defence in depth, or you ever ran a build older than 2.5.0 (those listened on **all interfaces** until quit), add an allow rule for the tailnet only and disable any earlier "allow this app on private networks" rule:
 
 ```powershell
 # Elevated PowerShell
@@ -122,6 +122,8 @@ Get-NetFirewallRule -Direction Inbound |
 # Then, if you want that broader rule off:
 # Disable-NetFirewallRule -Name '<Name from above>'
 ```
+
+Quit any old (pre-2.5.0) DeskBridge or Muse Desktop before starting the new one, and confirm with `Get-NetTCPConnection -LocalPort 8765 -State Listen` that no `0.0.0.0` listener remains.
 
 ## Step 4 — DaVinci Resolve (optional)
 
@@ -147,7 +149,7 @@ Opening projects, uploading assets, text edits, and exporting are the reliable p
 ## Safety controls you keep
 
 - **Pause or close:** tray icon → *Pause bridge*, or just close DeskBridge. The bridge only runs while the app runs.
-- **Audit log:** every call is appended to `%LocalAppData%\DeskBridge\bridge-log.jsonl`.
+- **Audit log:** every call is appended to `%LocalAppData%\DeskBridge\bridge-log.jsonl` (with the caller's address and a summary of the call; rotated at 10 MB, 5 archives kept).
 - **Token reset:** close the app, delete `bridge-token.txt` in that folder, reopen — a fresh token is generated (your Muse will need the new one).
 - **Destructive calls** (permanent delete, kill process) require an explicit `"confirm": true`; if it is missing, the bridge returns **HTTP 400** (not a separate status). Normal file removal goes to the Recycle Bin.
 
@@ -159,7 +161,9 @@ DeskBridge stores the token, audit log, window position, and WebView2 profiles i
 %LocalAppData%\DeskBridge
 ```
 
-Older unofficial builds used `%LocalAppData%\MuseDesktop`. On first launch, if `DeskBridge` does not exist and `MuseDesktop` does, the app copies the old folder once (it does not move or delete it). If the copy fails, DeskBridge starts with a fresh folder and you will need to sign in again and hand over a new token.
+Older unofficial builds used `%LocalAppData%\MuseDesktop`. On first launch, if `DeskBridge` does not exist and `MuseDesktop` does, the app copies the old folder once (it does not move or delete it). The copy skips symlinks and junctions. If the copy fails, DeskBridge starts with a fresh folder and you will need to sign in again and hand over a new token.
+
+Set `DESKBRIDGE_DATA_DIR` to use a different folder (the migration is then skipped), and `DESKBRIDGE_PORT` (1024–65535) to listen on another port, for example to run a test copy beside the real one.
 
 ## Build from source
 
@@ -183,6 +187,6 @@ The C# namespace is still `MuseDesktop` (and `RootNamespace` is unchanged) so th
 ## Troubleshooting
 
 - **Blank window:** check your internet connection, close and reopen the app.
-- **Bridge not reachable:** Bridge status should say *running*; check Tailscale is connected on the PC, and that the 8765 firewall rule is the Tailscale-only one.
+- **Bridge not reachable:** Bridge status should say *running*; check Tailscale is connected on the PC, and that the Tailscale address is listed. Only `127.0.0.1` and Tailscale addresses can connect; a request from your LAN is dropped by design.
 - **Auth failures in the log:** see Step 3 — use the SSH route; don't keep re-sending the token. Reasons recorded in the log (never the token itself) are `no_token`, `surrogate_received`, and `token_mismatch`.
 - **SSH succeeds but key is ignored for an admin account:** you likely edited `%USERPROFILE%\.ssh\authorized_keys` instead of `administrators_authorized_keys`, or the ACL on that file is wrong. Recheck Step 3b.
