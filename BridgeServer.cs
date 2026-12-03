@@ -173,6 +173,7 @@ public sealed class BridgeServer : IDisposable
                 var existing = File.ReadAllText(TokenPath).Trim();
                 if (existing.Length >= 24)
                 {
+                    RestrictToCurrentUser(TokenPath); // tighten a file written by an older build
                     return existing;
                 }
             }
@@ -180,15 +181,48 @@ public sealed class BridgeServer : IDisposable
         catch { /* regenerate below */ }
 
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        File.WriteAllText(TokenPath, token);
+        WriteTokenFile(token);
         return token;
     }
 
     public string RegenerateToken()
     {
         Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        File.WriteAllText(TokenPath, Token);
+        WriteTokenFile(Token);
         return Token;
+    }
+
+    // Create the file empty, lock its ACL down, and only then put the secret
+    // in it, so there is no window where it is readable under a looser ACL.
+    private void WriteTokenFile(string token)
+    {
+        if (!File.Exists(TokenPath)) File.WriteAllText(TokenPath, "");
+        RestrictToCurrentUser(TokenPath);
+        File.WriteAllText(TokenPath, token);
+    }
+
+    // The default %LocalAppData% ACL is already per-user, but a copied,
+    // restored or redirected folder can carry a wider one. Make the token
+    // file readable by this user and SYSTEM only, with inheritance cut.
+    private static void RestrictToCurrentUser(string path)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var security = new System.Security.AccessControl.FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var me = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+            var system = new System.Security.Principal.SecurityIdentifier(
+                System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+            foreach (var sid in new[] { me, system })
+            {
+                security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    sid, System.Security.AccessControl.FileSystemRights.FullControl,
+                    System.Security.AccessControl.AccessControlType.Allow));
+            }
+            new FileInfo(path).SetAccessControl(security);
+        }
+        catch { /* best effort: never stop the bridge over an ACL call */ }
     }
 
     public void Start()
