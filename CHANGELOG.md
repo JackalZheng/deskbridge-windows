@@ -1,4 +1,15 @@
 # Changelog
+## 2.6.2 — 2026-12-03
+
+Faster to see why Muse cannot log in over SSH, and harder to put the key in the wrong file. The Setup window now warns when a public key sits in `~/.ssh/authorized_keys` but sshd will actually read `administrators_authorized_keys` (the usual case for a Windows administrator).
+
+### Changed
+
+- **`helpers/setup-ssh.ps1` chooses the authorized_keys file the way sshd does:** it parses `sshd_config`, including `Match Group administrators`, and writes to that path instead of guessing from group membership alone.
+- **Wrong-file keys:** if public keys are found in a file sshd will not read for this account, the script warns, lists fingerprints only, and can copy them to the effective file (`-MigrateWrongKeys`, or a prompt). The original file is never deleted automatically. The Setup window and `--setup-report` show the same warning. The Setup check uses the account's Administrators membership (not the UAC-filtered token), so the warning still appears when DeskBridge is not elevated.
+- **Verification:** after writing, the script reports whether sshd will read that file, the key fingerprints, and whether the ACL matches what OpenSSH requires (Administrators + SYSTEM only on `administrators_authorized_keys`; no write access for others on a user file). An optional loopback self-test (`-IdentityFile`) runs `ssh -o BatchMode=yes -o PreferredAuthentications=publickey` only when you pass a private-key path; Muse's private key is never read.
+- **What to enter in Muse:** Host (Tailscale IPv4 from `tailscale ip -4`), Port 22, Username (the Windows account name), and the key fingerprint. Warns that the Username field must not contain a public key.
+- **`-Diagnose`:** read-only report of the effective key file, wrong-file keys, and recent OpenSSH/Operational events (a key pasted as the username, connections closed before authentication, successful public-key logins). Prints fingerprints, never whole keys.
 
 ## 2.6.1 — 2026-12-03
 
