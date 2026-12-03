@@ -276,6 +276,9 @@ public sealed class BridgeServer : IDisposable
         public string? Auth;
         public IPAddress? RemoteIp;
         public long ContentLength;
+        public string? Host;
+        public bool HasOrigin;
+        public bool HasSecFetch;
         public JsonDocument? Json;
         public JsonElement Root => Json!.RootElement;
     }
@@ -456,6 +459,25 @@ public sealed class BridgeServer : IDisposable
             {
                 req.Auth = value;
             }
+            else if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
+            {
+                if (req.Host is not null)
+                {
+                    errorStatus = 400;
+                    error = "duplicate Host header";
+                    return null;
+                }
+                req.Host = value;
+            }
+            else if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase))
+            {
+                req.HasOrigin = true;
+            }
+            else if (name.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase))
+            {
+                // Only browsers send these, and page script cannot forge or remove them.
+                req.HasSecFetch = true;
+            }
         }
         return req;
     }
@@ -618,9 +640,70 @@ public sealed class BridgeServer : IDisposable
 
     // ---------- Routing ----------
 
+    /// <summary>
+    /// DNS-rebinding defence: the Host must be a loopback or Tailscale IP
+    /// literal, "localhost", or this machine's own single-label name. A name
+    /// an attacker controls (evil.example) can resolve to 127.0.0.1 but still
+    /// arrives with its own name in Host, so it is refused.
+    /// </summary>
+    internal static bool IsAllowedHost(string? hostHeader)
+    {
+        if (string.IsNullOrWhiteSpace(hostHeader)) return false;
+        var h = hostHeader.Trim();
+        string name;
+        if (h.StartsWith('['))
+        {
+            var end = h.IndexOf(']');
+            if (end < 0) return false;
+            name = h[1..end];
+        }
+        else
+        {
+            var colon = h.LastIndexOf(':');
+            name = colon >= 0 ? h[..colon] : h;
+        }
+        if (name.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return true;
+        return IPAddress.TryParse(name, out var ip) && (IPAddress.IsLoopback(ip) || IsTailnet(ip));
+    }
+
+    // Rejections from a browser are worth a log line, but a hostile page can
+    // fire them in a loop, so each reason is logged at most once per 10 s.
+    private readonly Dictionary<string, long> _lastRejectLog = new();
+
+    private void LogRejected(Request req, string reason)
+    {
+        var now = Environment.TickCount64;
+        lock (_lastRejectLog)
+        {
+            if (_lastRejectLog.TryGetValue(reason, out var last) && now - last < 10_000) return;
+            _lastRejectLog[reason] = now;
+        }
+        Log(req.Path, "rejected " + reason, req.RemoteIp);
+    }
+
     // Everything that can reject a request before its body is read.
     private (int, string)? Preflight(Request req, string path)
     {
+        // Browser protections come first and apply to every route, /health
+        // included. The bridge is an API for non-browser clients; a page in
+        // the user's own browser (CSRF) or a rebound DNS name must never reach it.
+        if (req.Method != "GET" && req.Method != "POST")
+        {
+            // Also answers CORS preflight (OPTIONS) with no Access-Control headers.
+            return (405, Err("only GET and POST are supported"));
+        }
+        if (req.HasOrigin || req.HasSecFetch)
+        {
+            LogRejected(req, "browser-origin");
+            return (403, Err("browser-originated requests are not allowed"));
+        }
+        if (!IsAllowedHost(req.Host))
+        {
+            LogRejected(req, "host-not-allowed");
+            return (403, Err("Host header not allowed; use 127.0.0.1, localhost or a Tailscale address"));
+        }
+
         if (path == "/health")
         {
             return null;
