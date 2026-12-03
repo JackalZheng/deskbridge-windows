@@ -26,6 +26,7 @@ public sealed class MainForm : Form
     private BridgeServer? _bridge;
     private NotifyIcon? _tray;
     private ExpressForm? _expressForm;
+    private System.Windows.Forms.Timer? _clipboardTimer;
     private Button _btnBack = null!;
     private Button _btnForward = null!;
     private Label _urlLabel = null!;
@@ -382,8 +383,8 @@ public sealed class MainForm : Form
                 (_bridge?.LastError is not null ? "Error: " + _bridge.LastError + "\n" : "") +
                 "\nListening on (give Muse the Tailscale one):\n" +
                 string.Join("\n", addresses) +
-                "\n\nToken (keep private — it unlocks this PC's bridge):\n" +
-                (_bridge?.Token ?? "(no bridge)") +
+                "\n\nToken: hidden. Use \"Copy token\" below; it unlocks this PC's bridge, " +
+                "so keep it private. The clipboard is cleared after 60 seconds." +
                 "\nToken fingerprint (safe to share): " +
                 (_bridge?.ExpectedTokenFingerprint ?? "-") +
                 "\n\nLast rejected call: " +
@@ -405,7 +406,23 @@ public sealed class MainForm : Form
         var copyToken = new Button { Text = "Copy token", Dock = DockStyle.Bottom, Height = 34 };
         copyToken.Click += (_, _) =>
         {
-            if (_bridge is not null) Clipboard.SetText(_bridge.Token);
+            if (_bridge is null) return;
+            var token = _bridge.Token;
+            Clipboard.SetText(token);
+            // Do not leave the secret on the clipboard; clear it if it is still ours.
+            _clipboardTimer?.Stop();
+            _clipboardTimer?.Dispose();
+            _clipboardTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
+            _clipboardTimer.Tick += (_, _) =>
+            {
+                _clipboardTimer?.Stop();
+                try
+                {
+                    if (Clipboard.ContainsText() && Clipboard.GetText() == token) Clipboard.Clear();
+                }
+                catch { /* clipboard busy; nothing more to do */ }
+            };
+            _clipboardTimer.Start();
         };
         var copyAddr = new Button { Text = "Copy Tailscale address", Dock = DockStyle.Bottom, Height = 34 };
         copyAddr.Click += (_, _) =>
