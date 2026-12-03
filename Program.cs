@@ -9,7 +9,8 @@ internal static class Program
     private static int Main(string[] args)
     {
         // Command-line switches that do their job and exit, with no window.
-        if (AutoStart.TryRunCommand(args, out var exitCode))
+        if (AutoStart.TryRunCommand(args, out var exitCode) ||
+            SetupChecks.TryRunCommand(args, out exitCode))
         {
             return exitCode;
         }

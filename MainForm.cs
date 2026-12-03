@@ -25,6 +25,7 @@ public sealed class MainForm : Form
 
     private BridgeServer? _bridge;
     private NotifyIcon? _tray;
+    private readonly AppSettings _settings;
     private bool _startHidden;
     private bool _everShown;
     private System.Windows.Forms.Timer? _clipboardTimer;
@@ -35,6 +36,7 @@ public sealed class MainForm : Form
     public MainForm(bool startHidden = false)
     {
         _startHidden = startHidden;
+        _settings = AppSettings.Load(_dataDir);
         Text = "DeskBridge";
         Width = 1240;
         Height = 820;
@@ -49,7 +51,12 @@ public sealed class MainForm : Form
         RestoreSavedBounds();
 
         Load += OnLoad;
-        Shown += (_, _) => _everShown = true;
+        Shown += (_, _) =>
+        {
+            _everShown = true;
+            // First run: open the Setup window once the main window is up.
+            BeginInvoke(new Action(MaybeShowFirstRunSetup));
+        };
         FormClosing += OnClosing;
 
         if (_startHidden)
@@ -66,6 +73,20 @@ public sealed class MainForm : Form
     protected override void SetVisibleCore(bool value)
     {
         base.SetVisibleCore(_startHidden ? false : value);
+    }
+
+    private void MaybeShowFirstRunSetup()
+    {
+        if (_settings.SetupWizardShown || IsDisposed) return;
+        _settings.SetupWizardShown = true;
+        _settings.Save(_dataDir);
+        ShowSetup(this);
+    }
+
+    private void ShowSetup(IWin32Window? owner)
+    {
+        using var form = new SetupForm(_bridge);
+        form.ShowDialog(owner);
     }
 
     private void ShowMainWindow()
@@ -317,6 +338,7 @@ public sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open DeskBridge window", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Bridge status…", null, (_, _) => ShowBridgeStatus());
+        menu.Items.Add("Setup…", null, (_, _) => ShowSetup(Visible ? this : null));
         menu.Items.Add(new ToolStripSeparator());
         var pauseItem = new ToolStripMenuItem("Pause bridge");
         pauseItem.Click += (_, _) =>
@@ -361,7 +383,7 @@ public sealed class MainForm : Form
         {
             Text = "DeskBridge",
             Width = 560,
-            Height = 470,
+            Height = 600,
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
@@ -450,7 +472,10 @@ public sealed class MainForm : Form
                 updatingAutoStart = false;
             }
         };
+        var setup = new Button { Text = "Setup… (Tailscale, SSH)", Dock = DockStyle.Bottom, Height = 34 };
+        setup.Click += (_, _) => ShowSetup(form);
         form.Controls.Add(label);
+        form.Controls.Add(setup);
         form.Controls.Add(autoStart);
         form.Controls.Add(copyAddr);
         form.Controls.Add(copyToken);

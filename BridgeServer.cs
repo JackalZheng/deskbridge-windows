@@ -281,6 +281,9 @@ public sealed class BridgeServer : IDisposable
         _ = Task.Run(() => AcceptLoop(listener));
     }
 
+    /// <summary>Listen on a Tailscale address that appeared after start-up (the Setup window calls this).</summary>
+    public void RefreshAddresses() => RefreshTailnetListeners();
+
     private void RefreshTailnetListeners()
     {
         foreach (var ip in TailnetAddresses())
