@@ -56,7 +56,8 @@ public sealed class BridgeServer : IDisposable
     public string LastAuthFailureCategory { get; private set; } = "";
     public string LastAuthFailureReceivedFingerprint { get; private set; } = "";
     public string LastAuthFailureAt { get; private set; } = "";
-    public int AuthFailureCount { get; private set; }
+    private int _authFailureCount;
+    public int AuthFailureCount => Volatile.Read(ref _authFailureCount);
 
     public string ExpectedTokenFingerprint => Fingerprint(Token);
 
@@ -103,9 +104,9 @@ public sealed class BridgeServer : IDisposable
         LastAuthFailureCategory = category;
         LastAuthFailureReceivedFingerprint = received.Length > 0 ? Fingerprint(received) : "";
         LastAuthFailureAt = DateTimeOffset.Now.ToString("o");
-        AuthFailureCount++;
+        Interlocked.Increment(ref _authFailureCount);
         Log(req.Path, $"auth-fail {category} received_fp={LastAuthFailureReceivedFingerprint} " +
-                      $"expected_fp={ExpectedTokenFingerprint}");
+                      $"expected_fp={ExpectedTokenFingerprint}", req.RemoteIp);
     }
     public bool Running { get; private set; }
     public string? LastError { get; private set; }
@@ -414,17 +415,25 @@ public sealed class BridgeServer : IDisposable
     private static string Err(string message) =>
         JsonSerializer.Serialize(new { ok = false, error = message });
 
-    private void Log(string path, string summary)
+    private const long MaxLogBytes = 10L * 1024 * 1024;
+    private const int LogArchives = 5;
+
+    private static string Clip(string value, int max) =>
+        value.Length <= max ? value : value[..max] + "…";
+
+    private void Log(string path, string summary, IPAddress? ip = null)
     {
         try
         {
             lock (_logLock)
             {
+                RotateLogIfNeeded();
                 var line = JsonSerializer.Serialize(new
                 {
                     t = DateTimeOffset.Now.ToString("o"),
-                    path,
-                    summary,
+                    ip = ip?.ToString(),
+                    path = Clip(path, 200),
+                    summary = Clip(summary, 600),
                 });
                 File.AppendAllText(LogPath, line + "\n");
             }
@@ -432,13 +441,62 @@ public sealed class BridgeServer : IDisposable
         catch { /* logging must never break the bridge */ }
     }
 
+    // Caller holds _logLock. bridge-log.jsonl -> .1 -> ... -> .5 (oldest dropped),
+    // so the log never grows beyond about 60 MB in total.
+    private void RotateLogIfNeeded()
+    {
+        var current = new FileInfo(LogPath);
+        if (!current.Exists || current.Length < MaxLogBytes) return;
+        var oldest = LogPath + "." + LogArchives;
+        if (File.Exists(oldest)) File.Delete(oldest);
+        for (var i = LogArchives - 1; i >= 1; i--)
+        {
+            var from = LogPath + "." + i;
+            if (File.Exists(from)) File.Move(from, LogPath + "." + (i + 1));
+        }
+        File.Move(LogPath, LogPath + ".1");
+    }
+
+    // What an audit line records about a call: short, non-secret fields
+    // (paths, program, window title) verbatim and clipped; free-form payloads
+    // (script, code, text, args, base64, ...) as a length only, so a secret
+    // inside a script or file body never lands in the log.
+    private static readonly HashSet<string> LoggedFields = new(StringComparer.Ordinal)
+    {
+        "path", "from", "to", "root", "program", "target", "title", "name",
+        "mode", "kind", "action", "pattern", "cwd",
+    };
+
+    private static string AuditDetail(Request req)
+    {
+        try
+        {
+            if (req.Json is null || req.Root.ValueKind != JsonValueKind.Object) return "";
+            var sb = new StringBuilder();
+            foreach (var prop in req.Root.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                var text = prop.Value.GetString() ?? "";
+                sb.Append(' ').Append(prop.Name);
+                if (LoggedFields.Contains(prop.Name)) sb.Append('=').Append(Clip(text, 150));
+                else sb.Append(".len=").Append(text.Length);
+            }
+            return sb.ToString();
+        }
+        catch { return ""; }
+    }
+
     public string[] RecentLog(int count = 50)
     {
         try
         {
-            if (!File.Exists(LogPath)) return Array.Empty<string>();
-            var lines = File.ReadAllLines(LogPath);
-            return lines.Skip(Math.Max(0, lines.Length - count)).ToArray();
+            count = Math.Clamp(count, 1, 1000);
+            lock (_logLock)
+            {
+                if (!File.Exists(LogPath)) return Array.Empty<string>();
+                var lines = File.ReadAllLines(LogPath);
+                return lines.Skip(Math.Max(0, lines.Length - count)).ToArray();
+            }
         }
         catch { return Array.Empty<string>(); }
     }
@@ -470,17 +528,17 @@ public sealed class BridgeServer : IDisposable
         try
         {
             var result = Route(req, path);
-            Log(path, "ok");
+            Log(path, "ok" + AuditDetail(req), req.RemoteIp);
             return (200, Ok(result));
         }
         catch (BridgeException ex)
         {
-            Log(path, "error: " + ex.Message);
+            Log(path, "error: " + ex.Message + AuditDetail(req), req.RemoteIp);
             return (ex.Status, Err(ex.Message));
         }
         catch (Exception ex)
         {
-            Log(path, "error: " + ex.Message);
+            Log(path, "error: " + ex.Message + AuditDetail(req), req.RemoteIp);
             return (400, Err(ex.Message));
         }
     }
