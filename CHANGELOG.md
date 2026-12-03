@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — 2.6.1
+
+Faster, safer `helpers/setup-ssh.ps1`. The Setup window flow is the same; this is the script it launches.
+
+### Changed
+
+- **Firewall check:** looks up rules in one pass (Windows Firewall COM API, or `Get-NetFirewallPortFilter` / `Get-NetFirewallAddressFilter` in bulk when those cmdlets are permitted) instead of once per rule, and hides the PowerShell progress bar. It treats `100.64.0.0/255.192.0.0` as the same Tailscale range as `100.64.0.0/10`. Other enabled inbound Allow rules that open TCP 22 (including `Any` and port ranges that cover 22) are listed in a table and only warned about; third-party rules are still not disabled automatically. A failed query is reported and the script continues without changing those rules.
+- **Firewall changes:** the DeskBridge Tailscale-only rule is created or updated in place and verified before the default `OpenSSH-Server-In-TCP` rule is disabled, so interrupting the script cannot leave port 22 open to any address without that Tailscale-only rule. An already-correct rule is left alone. `-DryRun` / `-WhatIf` still change nothing.
+- **OpenSSH install:** checks for `sshd.exe` and the `sshd` service first. The slower Features on Demand query runs only when those are missing. Progress messages explain a Windows Update / Features on Demand failure or offline install, with a fallback (`winget install Microsoft.OpenSSH.Preview` or Settings -> Optional features). The service is started only when it is not already running; it is not restarted.
+- **SSH key:** accepts `-PublicKey`, `-PublicKeyFile`, or the clipboard (`-Clipboard`, and automatically on interactive runs when the clipboard already holds a public key). Rejects private keys and PEM blocks. Backs up the existing authorized_keys file before appending. Shows the key fingerprint (`ssh-keygen -lf`), never the key itself, and runs `sshd -t` when `sshd` is installed. Still dedupes, writes UTF-8 without BOM, and keeps the file's existing line endings. Administrators still get `administrators_authorized_keys` with an Administrators+SYSTEM ACL.
+
 ## 2.6.0 — 2026-12-03
 
 Setup gets shorter: a Setup window, a one-click SSH helper, and an optional start with Windows. Adobe Express is gone. Closing the window hides to the tray instead of quitting. No bridge endpoint changes apart from the removed `/express/*` routes.

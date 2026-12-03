@@ -20,10 +20,10 @@ Then:
 1. **Get Tailscale…** opens the download page if Tailscale is missing. Install it, sign in, and press **Re-check**.
 2. Ask your Muse to join your tailnet (Step 2 below). That part stays manual.
 3. **Set up Muse connection…** asks Windows for administrator permission once (UAC) and runs [`helpers/setup-ssh.ps1`](helpers/setup-ssh.ps1). In the window that opens, paste the **public** SSH key your Muse gave you (one line). The script:
-   - installs OpenSSH Server if it is missing, sets it to start automatically, and starts it;
-   - creates the firewall rule `DeskBridge sshd (Tailscale only)`: TCP 22 from `100.64.0.0/10` only. If the default `OpenSSH-Server-In-TCP` rule allows connections from any address, it disables that rule and says so in the summary;
-   - checks the key (`ssh-ed25519`, `ssh-rsa` or `ecdsa-sha2-*`) and adds it to `C:\ProgramData\ssh\administrators_authorized_keys` if your account is an administrator, otherwise to `%USERPROFILE%\.ssh\authorized_keys`, with permissions that sshd accepts. A key already present is not added twice;
-   - prints a summary, including the `ssh user@100.x.x.x` line your Muse uses.
+   - installs OpenSSH Server if it is missing (it checks for `sshd.exe` and the `sshd` service first; if Windows Update / Features on Demand cannot install it, the script tells you and suggests `winget install Microsoft.OpenSSH.Preview` or Optional features), sets it to start automatically, and starts it only when it is not already running;
+   - creates or updates in place the firewall rule `DeskBridge sshd (Tailscale only)`: TCP 22 from `100.64.0.0/10` only, and verifies it before disabling the default `OpenSSH-Server-In-TCP` rule if that rule allows any address. Other rules that open TCP 22 are listed and warned about, not disabled automatically;
+   - accepts the Muse public key from the prompt, from `-PublicKey`, from `-PublicKeyFile`, or from the clipboard when you run it interactively. It rejects private keys, shows only the fingerprint, backs up the existing authorized_keys file before adding a key, and checks `sshd -t`. Administrators still use `C:\ProgramData\ssh\administrators_authorized_keys`, otherwise `%USERPROFILE%\.ssh\authorized_keys`, with permissions that sshd accepts. A key already present is not added twice;
+   - prints a summary, including the `ssh user@100.x.x.x` line your Muse uses (and the key fingerprint, never the key itself).
 
    It is safe to run again. To preview without changing anything: `powershell -ExecutionPolicy Bypass -File helpers\setup-ssh.ps1 -DryRun` (works without administrator rights).
 
