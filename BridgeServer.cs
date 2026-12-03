@@ -67,6 +67,18 @@ public sealed class BridgeServer : IDisposable
         return Convert.ToHexString(hash)[..8].ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Constant-time check of the Authorization header against the token.
+    /// Both sides are hashed first so the comparison always runs over two
+    /// 32-byte buffers: a length mismatch neither throws nor short-circuits.
+    /// </summary>
+    internal bool TokenMatches(string? authHeader)
+    {
+        var expected = SHA256.HashData(Encoding.UTF8.GetBytes("Bearer " + Token));
+        var given = SHA256.HashData(Encoding.UTF8.GetBytes(authHeader ?? ""));
+        return CryptographicOperations.FixedTimeEquals(expected, given);
+    }
+
     private void RecordAuthFailure(Request req)
     {
         var auth = req.Auth ?? "";
@@ -445,7 +457,7 @@ public sealed class BridgeServer : IDisposable
             return (200, Ok(new { bridge = "deskbridge", version, running = Running, paused = Paused }));
         }
 
-        if (req.Auth != "Bearer " + Token)
+        if (!TokenMatches(req.Auth))
         {
             RecordAuthFailure(req);
             return (401, Err("missing or wrong bridge token"));
