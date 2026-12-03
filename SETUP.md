@@ -42,7 +42,7 @@ In **Bridge status**, tick **Start DeskBridge when I sign in to Windows**. It ad
 
 Muse's workspace needs to join the same tailnet. How that works depends on your Muse setup — ask your Muse to join and approve its device in the Tailscale admin console (or via the approval link it sends you). One click.
 
-Then confirm the PC is reachable: open **Bridge status** (double-click the DeskBridge tray icon). It lists the bridge addresses — you want to see a `100.x.x.x` Tailscale address, not only `127.0.0.1`. If only `127.0.0.1` shows, Tailscale isn't connected yet; recheck Step 1.
+Then confirm the PC is reachable: open **Bridge status** (tray icon → **Bridge status…**). It lists the bridge addresses — you want to see a `100.x.x.x` Tailscale address, not only `127.0.0.1`. If only `127.0.0.1` shows, Tailscale isn't connected yet; recheck Step 1.
 
 The bridge listens only on `127.0.0.1` and the Tailscale addresses shown there (it refuses other peers), so it is not reachable from your LAN or Wi-Fi. If Tailscale connects later, the new address is picked up within about 30 seconds.
 
@@ -169,7 +169,7 @@ Resolve's scripting API has limits that apply on every edition. Those are docume
 
 ## Safety controls you keep
 
-- **Pause or close:** tray icon → *Pause bridge*, or just close DeskBridge. The bridge only runs while the app runs.
+- **Pause or quit:** tray icon → *Pause bridge*, or tray icon → *Quit DeskBridge*. Pressing the window's X hides it to the tray; the bridge keeps running until you quit.
 - **Audit log:** every call is appended to `%LocalAppData%\DeskBridge\bridge-log.jsonl` (with the caller's address and a summary of the call; rotated at 10 MB, 5 archives kept).
 - **Token reset:** close the app, delete `bridge-token.txt` in that folder, reopen — a fresh token is generated (your Muse will need the new one).
 - **Destructive calls** (permanent delete, kill process) require an explicit `"confirm": true`; if it is missing, the bridge returns **HTTP 400** (not a separate status). Normal file removal goes to the Recycle Bin.

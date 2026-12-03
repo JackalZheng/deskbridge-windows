@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased (2.6.0)
+## 2.6.0 — 2026-12-03
 
-Setup gets shorter: a Setup window, a one-click SSH helper, and an optional start with Windows. Adobe Express is gone. No bridge endpoint changes apart from the removed `/express/*` routes.
+Setup gets shorter: a Setup window, a one-click SSH helper, and an optional start with Windows. Adobe Express is gone. Closing the window hides to the tray instead of quitting. No bridge endpoint changes apart from the removed `/express/*` routes.
 
 ### Added
 
@@ -10,6 +10,7 @@ Setup gets shorter: a Setup window, a one-click SSH helper, and an optional star
 - **`helpers/setup-ssh.ps1`**, started elevated from the Setup window (one UAC prompt): installs OpenSSH Server if missing, sets sshd to Automatic and starts it, creates the firewall rule `DeskBridge sshd (Tailscale only)` (TCP 22 from `100.64.0.0/10`; disables the default `OpenSSH-Server-In-TCP` rule only if it allows any address, and says so), and adds one validated public key to `administrators_authorized_keys` (admins, with an sshd-compatible ACL) or `~/.ssh/authorized_keys`, without duplicates. Idempotent; `-DryRun` / `-WhatIf` changes nothing; `-PublicKey` and `-NoPrompt` allow scripted use.
 - **Start with Windows** checkbox in Bridge status: a per-user `HKCU\...\Run` value `DeskBridge` = `"<exe>" --minimized`. Off by default.
 - `--minimized`: start in the tray with the bridge running and no window; tray → *Open DeskBridge window* shows it.
+- **Close to tray:** the window's close button (and Alt+F4) hides DeskBridge to the system tray; the bridge keeps running. A one-time balloon tip explains this. To quit, use the tray menu's *Quit DeskBridge*, or shut down / sign out of Windows. Double-click the tray icon, or choose *Open DeskBridge window*, to restore it.
 - Command-line helpers that open no window, for scripts and tests: `--autostart on|off|status`, `--setup-report FILE`, `--setup-snapshot FILE.png`.
 - SECURITY.md notes on the elevated helper and the autostart value; SETUP.md and README lead with the Setup window and keep the manual steps as a fallback.
 

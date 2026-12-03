@@ -14,6 +14,9 @@ internal sealed class AppSettings
     /// <summary>True once the setup window has been shown, so it does not reappear at every launch.</summary>
     public bool SetupWizardShown { get; set; }
 
+    /// <summary>True once the 'hidden to the tray' balloon tip has been shown, so it is only shown once.</summary>
+    public bool CloseToTrayTipShown { get; set; }
+
     private static string PathFor(string dataDir) => Path.Combine(dataDir, "settings.json");
 
     public static AppSettings Load(string dataDir)

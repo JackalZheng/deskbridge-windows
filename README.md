@@ -14,7 +14,7 @@ The original project was created by Tré Shepard utilizing Muse, Meta's personal
 
 ## Download
 
-Pre-built **DeskBridge** releases are on this repository's [Releases](https://github.com/JackalZheng/deskbridge-windows/releases) page (a zip for each architecture, no installer). The current release is [v2.5.0](https://github.com/JackalZheng/deskbridge-windows/releases/tag/v2.5.0).
+Pre-built **DeskBridge** releases are on this repository's [Releases](https://github.com/JackalZheng/deskbridge-windows/releases) page (a zip for each architecture, no installer). The current release is [v2.6.0](https://github.com/JackalZheng/deskbridge-windows/releases/tag/v2.6.0).
 
 You can also:
 
@@ -43,7 +43,7 @@ The bridge deliberately gives your Muse broad control of the PC it runs on: file
 
 - **Who can connect.** The bridge binds only to `127.0.0.1` and the PC's own Tailscale addresses (`100.64.0.0/10`), and refuses any other peer, so your LAN and Wi-Fi cannot reach it. Browser pages cannot call it either (requests carrying an `Origin` header, or a foreign `Host`, are refused). Never port-forward 8765 or expose it to the internet. Details and residual risks are in [SECURITY.md](SECURITY.md).
 - **The token is the keys.** Treat `%LocalAppData%\DeskBridge\bridge-token.txt` like a password. Bridge status shows only a fingerprint; **Copy token** clears the clipboard after 60 s. Share it with your Muse through a secure channel, never in plain chat or a screenshot. `/exec/*` is full remote execution on this PC once a caller has the token.
-- **Pause is real.** If anything looks off, tray → Pause bridge (or close the app) stops all calls immediately, and the audit log shows everything that ran.
+- **Pause is real.** If anything looks off, tray → Pause bridge (or tray → Quit DeskBridge) stops all calls immediately, and the audit log shows everything that ran. Pressing the window's X hides DeskBridge to the tray; the bridge stays on until you quit.
 - You are responsible for what you ask your agent to do with it. Start with read-only tasks (organize, report) before destructive ones.
 
 ## Quick start
@@ -51,6 +51,7 @@ The bridge deliberately gives your Muse broad control of the PC it runs on: file
 - **Just the app:** download or build, unzip, run, sign in. The bridge stays idle until you set it up; it listens on loopback and Tailscale only, and every call except `/health` needs the token.
 - **The bridge:** the **Setup** window opens on first start and checks Tailscale, the bridge and OpenSSH Server, with one button to install Tailscale and one (a single Windows permission prompt) to set up SSH for your Muse; see [SETUP.md](SETUP.md) (~10 minutes, with your Muse helping, manual steps included).
 - **Start with Windows (optional):** a checkbox in Bridge status starts DeskBridge hidden in the tray when you sign in. [BRIDGE.md](BRIDGE.md) documents the design, the exact endpoint list, request examples, and status codes.
+- **Close button:** pressing X (or Alt+F4) hides the window to the system tray; the bridge keeps running. Double-click the tray icon, or choose *Open DeskBridge window*, to bring it back. Choose *Quit DeskBridge* in the tray menu to exit.
 
 If you previously ran Muse Desktop for Windows, DeskBridge copies `%LocalAppData%\MuseDesktop` to `%LocalAppData%\DeskBridge` once on first launch (token, log, window position, WebView2 sign-in). The old folder is left in place as a backup. Details are in [SETUP.md](SETUP.md#data-folder).
 

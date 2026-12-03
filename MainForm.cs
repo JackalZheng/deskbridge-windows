@@ -28,6 +28,7 @@ public sealed class MainForm : Form
     private readonly AppSettings _settings;
     private bool _startHidden;
     private bool _everShown;
+    private bool _requestExit;
     private System.Windows.Forms.Timer? _clipboardTimer;
     private Button _btnBack = null!;
     private Button _btnForward = null!;
@@ -349,7 +350,7 @@ public sealed class MainForm : Form
             UpdateTrayText();
         };
         menu.Items.Add(pauseItem);
-        menu.Items.Add("Quit DeskBridge", null, (_, _) => Close());
+        menu.Items.Add("Quit DeskBridge", null, (_, _) => RequestExit());
 
         _tray = new NotifyIcon
         {
@@ -357,7 +358,7 @@ public sealed class MainForm : Form
             ContextMenuStrip = menu,
             Visible = true,
         };
-        _tray.DoubleClick += (_, _) => ShowBridgeStatus();
+        _tray.DoubleClick += (_, _) => ShowMainWindow();
         UpdateTrayText();
     }
 
@@ -482,14 +483,68 @@ public sealed class MainForm : Form
         form.ShowDialog(Visible ? this : null);
     }
 
-    private void OnClosing(object? sender, FormClosingEventArgs e)
+    // The window Close button and Alt+F4 hide to the tray. Only an explicit
+    // quit (tray → Quit DeskBridge), Application.Exit, or Windows shutdown /
+    // logoff actually exits and stops the bridge.
+    internal static bool ShouldHideToTray(CloseReason reason, bool requestExit)
+        => !requestExit && reason == CloseReason.UserClosing;
+
+    private void RequestExit()
     {
+        _requestExit = true;
+        Close();
+    }
+
+    private void HideToTray()
+    {
+        Hide();
+        if (_everShown) SaveWindowBounds();
+        MaybeShowCloseToTrayTip();
+    }
+
+    private void MaybeShowCloseToTrayTip()
+    {
+        if (!_everShown || _settings.CloseToTrayTipShown || _tray is null) return;
+        _settings.CloseToTrayTipShown = true;
+        _settings.Save(_dataDir);
         try
         {
-            if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
+            _tray.BalloonTipTitle = "DeskBridge is still running";
+            _tray.BalloonTipText =
+                "The window was hidden to the system tray. The bridge stays on. " +
+                "To quit, right-click the tray icon and choose Quit DeskBridge.";
+            _tray.BalloonTipIcon = ToolTipIcon.Info;
+            _tray.ShowBalloonTip(5000);
+        }
+        catch { /* balloon tips are optional */ }
+    }
+
+    private void OnClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (ShouldHideToTray(e.CloseReason, _requestExit))
+        {
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
+
+        try
+        {
+            if (_tray is not null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+                _tray = null;
+            }
             _bridge?.Dispose();
+            _bridge = null;
         }
         catch { }
+        SaveWindowBounds();
+    }
+
+    private void SaveWindowBounds()
+    {
         // A window that was never shown (started with --minimized) has no
         // position worth saving; keep the one from the last real session.
         if (!_everShown) return;
