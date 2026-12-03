@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (2.6.0)
+
+### Removed
+
+- Adobe Express integration: the in-app Express window (`ExpressForm`), the `/express/detect`, `/express/launch`, `/express/eval` and `/express/window-info` routes, the tray item and sidebar button, and Express detection in `/info`. Those `/express/*` routes now return the normal unknown-endpoint 404. The main Muse window, WebGuard hardening for it, and generic `/ui/*` automation remain.
+
 ## 2.5.0 — 2026-12-03
 
 Security hardening release. Behaviour that changes for callers: the bridge no longer answers on the LAN, requests from browsers are refused, and oversize or slow requests are cut off. Normal clients (curl, PowerShell, SSH-on-localhost) are unaffected. See [SECURITY.md](SECURITY.md).

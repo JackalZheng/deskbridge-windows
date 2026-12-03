@@ -29,7 +29,7 @@ Include the version (`/health` → `data.version`), what you did, and what happe
 | Audit log | Every call is logged with time, peer IP, route, status and a summary of the call (paths, process names, window titles; free-form payloads such as script text and file contents are logged by length only). Rotated at 10 MB, 5 archives kept. |
 | Command construction | Resolve helper is started with an argument list (no shell string), the action name must match `^[a-z][a-z0-9_]{0,63}$`, and its temp files live in a per-call GUID folder under `%TEMP%\DeskBridge` that is deleted afterwards. `/files/reveal` rejects paths containing `"`. |
 | Unzip | `/files/unzip` validates each entry (no absolute paths, drive letters, `..` or alternate data streams), and caps entries (100,000) and expanded size (10 GB). |
-| WebView2 windows | DevTools, host objects and web messaging are off. `file:` and `ftp:` navigation is cancelled. Pop-ups open only for http(s). `/express/eval` only runs on an Adobe page, is limited to 256 KB of script and times out after 60 s. |
+| WebView2 windows | DevTools, host objects and web messaging are off. `file:` and `ftp:` navigation is cancelled. Pop-ups open only for http(s). |
 | Migration | The one-time `MuseDesktop` → `DeskBridge` copy skips symlinks and junctions. |
 | Repository hygiene | `.gitignore` excludes the token, audit logs and `.env` files. |
 

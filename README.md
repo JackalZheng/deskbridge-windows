@@ -1,6 +1,6 @@
 # DeskBridge for Windows
 
-An unofficial desktop app for [Muse](https://muse.ai) (Meta's personal AI agent) on Windows, plus a local **bridge** that lets your Muse work on your own PC — manage files, run programs and scripts, drive DaVinci Resolve, and help in Adobe Express — over a private network that only you control.
+An unofficial desktop app for [Muse](https://muse.ai) (Meta's personal AI agent) on Windows, plus a local **bridge** that lets your Muse work on your own PC — manage files, run programs and scripts, and drive DaVinci Resolve — over a private network that only you control.
 
 Meta ships Muse apps for Mac, iOS, and Android, but (as of December 2026) there is no official Windows app. Windows users get the web app only, and the web app can't touch your local files or programs. This project fills that gap.
 
@@ -55,7 +55,7 @@ If you previously ran Muse Desktop for Windows, DeskBridge copies `%LocalAppData
 
 ## Documentation
 
-- [SETUP.md](SETUP.md) — Tailscale, the SSH route, firewall, Resolve, Express, building from source
+- [SETUP.md](SETUP.md) — Tailscale, the SSH route, firewall, Resolve, building from source
 - [SECURITY.md](SECURITY.md) — threat model, what is protected, residual risks, how to report a problem
 - [BRIDGE.md](BRIDGE.md) — bridge design, endpoints, examples, status codes, known limits, roadmap
 - [lua/README.md](lua/README.md) — DaVinci Resolve Free-edition Lua scripts

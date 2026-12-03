@@ -1,6 +1,6 @@
 # DeskBridge — setup
 
-Goal: your Muse, running in Meta's cloud, can work on this PC — files, programs, DaVinci Resolve, Adobe Express — over a private network. Nothing is exposed to the public internet. ~10 minutes, done together with your Muse in chat.
+Goal: your Muse, running in Meta's cloud, can work on this PC — files, programs, DaVinci Resolve — over a private network. Nothing is exposed to the public internet. ~10 minutes, done together with your Muse in chat.
 
 The app is **DeskBridge**. It works with Muse (Meta); it is not affiliated with Meta.
 
@@ -136,16 +136,6 @@ First, one fact decides the route: your Resolve edition + version (Resolve → H
 
 Resolve's scripting API has limits that apply on every edition. Those are documented once in [BRIDGE.md — Known limits](BRIDGE.md#known-limits).
 
-## Step 5 — Adobe Express
-
-Honest version: there is no Express desktop app with controls to plug into — Adobe ships Express as a web app, with no API. So the bridge gives your Muse three routes, in order of reliability:
-
-1. The bridge's own Express window (tray icon → *Open Adobe Express window*). Sign in there once. Because it's the bridge's window, your Muse can click its menus, type, and handle uploads.
-2. Launching your installed Express PWA / Edge app window and driving it with Windows UI automation + screenshots.
-3. Full file control around it: source images in, downloads and exports out.
-
-Opening projects, uploading assets, text edits, and exporting are the reliable parts. Dragging canvas elements pixel-perfect is screenshot-checked work — expect your Muse to verify visually as it goes.
-
 ## Safety controls you keep
 
 - **Pause or close:** tray icon → *Pause bridge*, or just close DeskBridge. The bridge only runs while the app runs.
@@ -180,7 +170,7 @@ dotnet publish DeskBridge.csproj -c Release -r win-arm64 --self-contained
 
 A plain `dotnet build DeskBridge.csproj` without `-r` targets the machine you are building on (on an x64 PC, that is win-x64). Always pass `-r` when you want a specific RID, and when you publish.
 
-Output lands in `bin\Release\net8.0-windows\<rid>\publish\`. The project is a single .NET 8 WinForms app (`Program.cs`, `MainForm.cs`, `BridgeServer.cs`, `BridgeApps.cs`, `ExpressForm.cs`, `GxButton.cs`) with no third-party dependencies beyond WebView2.
+Output lands in `bin\Release\net8.0-windows\<rid>\publish\`. The project is a single .NET 8 WinForms app (`Program.cs`, `MainForm.cs`, `BridgeServer.cs`, `BridgeApps.cs`, `GxButton.cs`, `WebGuard.cs`) with no third-party dependencies beyond WebView2.
 
 The C# namespace is still `MuseDesktop` (and `RootNamespace` is unchanged) so this rename would not require a wide, untested refactor. The executable name is `DeskBridge.exe`.
 

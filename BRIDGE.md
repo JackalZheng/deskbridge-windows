@@ -1,6 +1,6 @@
 # DeskBridge — design
 
-A small HTTP/JSON API that lives **inside** the DeskBridge desktop app and lets your Muse work on the PC the app runs on: manage all files, run programs, drive DaVinci Resolve, and work in Adobe Express.
+A small HTTP/JSON API that lives **inside** the DeskBridge desktop app and lets your Muse work on the PC the app runs on: manage all files, run programs, and drive DaVinci Resolve.
 
 DeskBridge works with Muse (Meta). It is not affiliated with Meta.
 
@@ -31,7 +31,7 @@ Routes below are taken from the `switch` tables in `BridgeServer.cs` and `Bridge
 **Status**
 
 - `GET /health` — no auth; liveness. `data` is `{ bridge, version, running, paused }`. `bridge` is `"deskbridge"` (it was `"muse"` in 2.3.1). `version` is the assembly version (2.5.0).
-- `GET /info` — auth required. Machine name, user, OS, arch, port, Tailscale addresses, well-known folders, drive list, Resolve detection, Express detection. Does not include the token.
+- `GET /info` — auth required. Machine name, user, OS, arch, port, Tailscale addresses, well-known folders, drive list, Resolve detection. Does not include the token.
 - `POST /log` — recent audit-log lines. Optional JSON field `count` (integer, default 50).
 
 **Files (all drives)**
@@ -77,15 +77,7 @@ JSON field names are as implemented. Paths are ordinary Windows paths in a `path
 - `/resolve/python` — runs the bundled `helpers/resolve_helper.py` (Studio external-scripting route): projects, media pool import/bins, timelines create/append clips, markers, LUT/CDL apply, render queue add/start/status. Body includes `action` and optional `params`.
 - `/resolve/queue-script` — writes a script into Resolve's Utility scripts folder as `MuseRun.lua` or `MuseRun.py` (that filename is unchanged so a script already on the menu still works). Body: `{ "kind": "lua"|"python", "code": "..." }` (`kind` defaults to `lua`). Run it from **Workspace → Scripts → MuseRun**.
 
-**Adobe Express**
-
-- Express has no desktop app or API (web/PWA only, Adobe-confirmed), so:
-- `/express/launch` — opens the bridge-owned WebView2 Express window (or other modes)
-- `/express/detect`, `/express/eval` — inspect and script that window
-- `/express/window-info` — ready flag, URL, title, visibility
-- plus `/apps/*` UI automation against an installed Express PWA, and full file handling around it
-
-**Unknown routes** return HTTP 404 (`unknown endpoint: …`).
+**Unknown routes** return HTTP 404 (`unknown endpoint: …`). The former `/express/*` routes are among them.
 
 ## Examples
 

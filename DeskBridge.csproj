@@ -14,7 +14,7 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Version>2.5.0</Version>
     <Product>DeskBridge</Product>
-    <Description>Desktop app for Muse (Meta) on Windows — muse.ai in its own window, plus DeskBridge for local files, Resolve and Adobe Express. Not affiliated with Meta.</Description>
+    <Description>Desktop app for Muse (Meta) on Windows — muse.ai in its own window, plus DeskBridge for local files and Resolve. Not affiliated with Meta.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,7 +30,7 @@
 
   <ItemGroup>
     <!-- Windows UI Automation, for driving apps that have no API
-         (Adobe Express PWA, Resolve menus, anything else). -->
+         (Resolve menus, or any other app). -->
     <Reference Include="UIAutomationClient" />
     <Reference Include="UIAutomationTypes" />
     <Reference Include="UIAutomationProvider" />

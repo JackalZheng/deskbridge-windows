@@ -4,8 +4,7 @@ using Microsoft.Web.WebView2.Core;
 namespace MuseDesktop;
 
 /// <summary>
-/// Shared WebView2 hardening for the main window and the bridge-owned
-/// Adobe Express window.
+/// WebView2 hardening for the main Muse window.
 /// </summary>
 internal static class WebGuard
 {
@@ -35,21 +34,4 @@ internal static class WebGuard
         Uri.TryCreate(uri, UriKind.Absolute, out var u) &&
         (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
 
-    private static readonly string[] AdobeDomains = { "adobe.com", "adobelogin.com", "adobe.io" };
-
-    /// <summary>
-    /// /express/eval runs caller-supplied JavaScript with the signed-in Adobe
-    /// session, so it is only allowed while the window is on an Adobe https
-    /// page. If a link has taken the window elsewhere, eval is refused.
-    /// </summary>
-    public static bool IsAdobePage(string? url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps) return false;
-        var host = u.Host.ToLowerInvariant();
-        foreach (var domain in AdobeDomains)
-        {
-            if (host == domain || host.EndsWith("." + domain, StringComparison.Ordinal)) return true;
-        }
-        return false;
-    }
 }
