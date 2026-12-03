@@ -510,6 +510,14 @@ public sealed class MainForm : Form
     // failure just starts a fresh DeskBridge folder.
     private static string ResolveDataDir()
     {
+        // DESKBRIDGE_DATA_DIR relocates the data folder (portable use, or a
+        // throw-away folder for tests). No migration happens in that case.
+        var custom = Environment.GetEnvironmentVariable("DESKBRIDGE_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(custom) && Path.IsPathFullyQualified(custom))
+        {
+            return Path.GetFullPath(custom);
+        }
+
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var dest = Path.Combine(local, "DeskBridge");
         var src = Path.Combine(local, "MuseDesktop");
@@ -545,12 +553,17 @@ public sealed class MainForm : Form
     private static void CopyDirectory(string from, string to)
     {
         Directory.CreateDirectory(to);
+        // Never follow symlinks or junctions found inside the old folder: a
+        // planted link must not make the copy pull in (or fill the disk with)
+        // some other directory tree.
         foreach (var file in Directory.EnumerateFiles(from))
         {
+            if (new FileInfo(file).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             File.Copy(file, Path.Combine(to, Path.GetFileName(file)), overwrite: false);
         }
         foreach (var sub in Directory.EnumerateDirectories(from))
         {
+            if (new DirectoryInfo(sub).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             CopyDirectory(sub, Path.Combine(to, Path.GetFileName(sub)));
         }
     }
