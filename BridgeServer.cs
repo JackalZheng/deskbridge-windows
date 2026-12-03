@@ -682,6 +682,74 @@ public sealed class BridgeServer : IDisposable
         Log(req.Path, "rejected " + reason, req.RemoteIp);
     }
 
+    // ---------- Brute-force throttle ----------
+    // 10 failed attempts from one peer within 60 s lock that peer out for 60 s.
+    // The token is 256 bits so guessing is infeasible regardless; this mainly
+    // stops a noisy client from flooding the audit log and burning CPU.
+    private const int MaxAuthFailures = 10;
+    private const long FailureWindowMs = 60_000;
+    private const long LockoutMs = 60_000;
+
+    private sealed class FailureState
+    {
+        public int Count;
+        public long WindowStart;
+        public long LockedUntil;
+    }
+
+    private readonly Dictionary<string, FailureState> _failures = new();
+
+    private static string PeerKey(Request req) => req.RemoteIp?.ToString() ?? "?";
+
+    private int LockoutSecondsLeft(Request req)
+    {
+        var now = Environment.TickCount64;
+        lock (_failures)
+        {
+            if (_failures.TryGetValue(PeerKey(req), out var st) && st.LockedUntil > now)
+            {
+                return (int)Math.Ceiling((st.LockedUntil - now) / 1000.0);
+            }
+        }
+        return 0;
+    }
+
+    private void NoteAuthFailure(Request req)
+    {
+        var now = Environment.TickCount64;
+        var lockedNow = false;
+        lock (_failures)
+        {
+            var key = PeerKey(req);
+            if (!_failures.TryGetValue(key, out var st))
+            {
+                st = new FailureState { WindowStart = now };
+                _failures[key] = st;
+            }
+            if (now - st.WindowStart > FailureWindowMs)
+            {
+                st.WindowStart = now;
+                st.Count = 0;
+            }
+            st.Count++;
+            if (st.Count >= MaxAuthFailures)
+            {
+                st.LockedUntil = now + LockoutMs;
+                st.Count = 0;
+                lockedNow = true;
+            }
+        }
+        if (lockedNow)
+        {
+            Log(req.Path, $"auth-lockout {MaxAuthFailures} failures; peer locked for {LockoutMs / 1000}s", req.RemoteIp);
+        }
+    }
+
+    private void ClearAuthFailures(Request req)
+    {
+        lock (_failures) _failures.Remove(PeerKey(req));
+    }
+
     // Everything that can reject a request before its body is read.
     private (int, string)? Preflight(Request req, string path)
     {
@@ -708,11 +776,20 @@ public sealed class BridgeServer : IDisposable
         {
             return null;
         }
+        var retryAfter = LockoutSecondsLeft(req);
+        if (retryAfter > 0)
+        {
+            // Locked out: do not even compare, so guessing gains nothing by
+            // eventually hitting the right value while locked.
+            return (429, Err($"too many failed authentication attempts; retry in {retryAfter}s"));
+        }
         if (!TokenMatches(req.Auth))
         {
             RecordAuthFailure(req);
+            NoteAuthFailure(req);
             return (401, Err("missing or wrong bridge token"));
         }
+        ClearAuthFailures(req);
         if (Paused)
         {
             return (423, Err("bridge is paused on the laptop — resume it from the DeskBridge tray icon"));
