@@ -4,6 +4,35 @@ Goal: your Muse, running in Meta's cloud, can work on this PC — files, program
 
 The app is **DeskBridge**. It works with Muse (Meta); it is not affiliated with Meta.
 
+## The quick way: the Setup window
+
+Since 2.6.0, DeskBridge walks you through steps 1–3 itself. The **Setup** window opens the first time you start the app. Open it again any time from the tray icon → **Setup…**, or from **Bridge status** → **Setup… (Tailscale, SSH)**.
+
+It shows four checks, each **OK** or **MISSING**:
+
+- Tailscale is installed
+- Tailscale is connected (this PC has a `100.x.x.x` address)
+- DeskBridge is listening
+- OpenSSH Server (sshd) is running
+
+Then:
+
+1. **Get Tailscale…** opens the download page if Tailscale is missing. Install it, sign in, and press **Re-check**.
+2. Ask your Muse to join your tailnet (Step 2 below). That part stays manual.
+3. **Set up Muse connection…** asks Windows for administrator permission once (UAC) and runs [`helpers/setup-ssh.ps1`](helpers/setup-ssh.ps1). In the window that opens, paste the **public** SSH key your Muse gave you (one line). The script:
+   - installs OpenSSH Server if it is missing, sets it to start automatically, and starts it;
+   - creates the firewall rule `DeskBridge sshd (Tailscale only)`: TCP 22 from `100.64.0.0/10` only. If the default `OpenSSH-Server-In-TCP` rule allows connections from any address, it disables that rule and says so in the summary;
+   - checks the key (`ssh-ed25519`, `ssh-rsa` or `ecdsa-sha2-*`) and adds it to `C:\ProgramData\ssh\administrators_authorized_keys` if your account is an administrator, otherwise to `%USERPROFILE%\.ssh\authorized_keys`, with permissions that sshd accepts. A key already present is not added twice;
+   - prints a summary, including the `ssh user@100.x.x.x` line your Muse uses.
+
+   It is safe to run again. To preview without changing anything: `powershell -ExecutionPolicy Bypass -File helpers\setup-ssh.ps1 -DryRun` (works without administrator rights).
+
+The sections below are the same steps done by hand. Use them if you prefer to, if the Setup window cannot do something on your PC, or to understand what the script does.
+
+### Start with Windows (optional)
+
+In **Bridge status**, tick **Start DeskBridge when I sign in to Windows**. It adds one value, `DeskBridge`, under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no administrator rights) that starts `DeskBridge.exe --minimized`: the bridge runs from the tray and no window opens. Choose **Open DeskBridge window** in the tray menu when you want the chat. Untick the box to remove the value. It is off by default, and it points at the folder DeskBridge runs from, so tick it again after moving the app.
+
 ## Step 1 — Install Tailscale on the PC
 
 - Download from https://tailscale.com/download/windows (pick the ARM64 build if offered; the regular build also works).
@@ -18,6 +47,8 @@ Then confirm the PC is reachable: open **Bridge status** (double-click the DeskB
 The bridge listens only on `127.0.0.1` and the Tailscale addresses shown there (it refuses other peers), so it is not reachable from your LAN or Wi-Fi. If Tailscale connects later, the new address is picked up within about 30 seconds.
 
 ## Step 3 — Hand over the token, the safe way (SSH on localhost)
+
+*Shortcut: the Setup window's **Set up Muse connection…** button does 3a–3c for you (see above). The manual steps follow.*
 
 - The token is in `%LocalAppData%\DeskBridge\bridge-token.txt` (readable only by your Windows user). Bridge status shows just a fingerprint; its **Copy token** button copies the token and clears the clipboard after 60 s. It unlocks the bridge, so **never paste it into plain chat, a screenshot, or a public note**.
 - The pattern that works reliably: have your Muse connect to the PC over **SSH through the same tailnet**, read the token from that file *on the PC itself*, and call the bridge at `http://127.0.0.1:8765`. The token never travels.
@@ -145,7 +176,7 @@ Resolve's scripting API has limits that apply on every edition. Those are docume
 
 ## Data folder
 
-DeskBridge stores the token, audit log, window position, and WebView2 profiles in:
+DeskBridge stores the token, audit log, window position, settings (`settings.json`: whether the Setup window has been shown), and WebView2 profiles in:
 
 ```
 %LocalAppData%\DeskBridge
@@ -170,7 +201,7 @@ dotnet publish DeskBridge.csproj -c Release -r win-arm64 --self-contained
 
 A plain `dotnet build DeskBridge.csproj` without `-r` targets the machine you are building on (on an x64 PC, that is win-x64). Always pass `-r` when you want a specific RID, and when you publish.
 
-Output lands in `bin\Release\net8.0-windows\<rid>\publish\`. The project is a single .NET 8 WinForms app (`Program.cs`, `MainForm.cs`, `BridgeServer.cs`, `BridgeApps.cs`, `GxButton.cs`, `WebGuard.cs`) with no third-party dependencies beyond WebView2.
+Output lands in `bin\Release\net8.0-windows\<rid>\publish\`. The project is a single .NET 8 WinForms app (`Program.cs`, `MainForm.cs`, `SetupForm.cs`, `SetupChecks.cs`, `AppSettings.cs`, `AutoStart.cs`, `BridgeServer.cs`, `BridgeApps.cs`, `GxButton.cs`, `WebGuard.cs`; plus `helpers/`) with no third-party dependencies beyond WebView2.
 
 The C# namespace is still `MuseDesktop` (and `RootNamespace` is unchanged) so this rename would not require a wide, untested refactor. The executable name is `DeskBridge.exe`.
 
@@ -179,4 +210,7 @@ The C# namespace is still `MuseDesktop` (and `RootNamespace` is unchanged) so th
 - **Blank window:** check your internet connection, close and reopen the app.
 - **Bridge not reachable:** Bridge status should say *running*; check Tailscale is connected on the PC, and that the Tailscale address is listed. Only `127.0.0.1` and Tailscale addresses can connect; a request from your LAN is dropped by design.
 - **Auth failures in the log:** see Step 3 — use the SSH route; don't keep re-sending the token. Reasons recorded in the log (never the token itself) are `no_token`, `surrogate_received`, and `token_mismatch`.
+- **Setup window shows a red item:** the line under it says what is missing. Fix it, then press **Re-check** (the window also refreshes every few seconds). *Tailscale is connected* turns green once this PC has a `100.x.x.x` address.
+- **"Set up Muse connection" did nothing:** the Windows permission prompt was probably declined or hidden behind another window. Click the button again, or run the steps by hand (Step 3).
+- **Setup window should open again:** tray icon → **Setup…**.
 - **SSH succeeds but key is ignored for an admin account:** you likely edited `%USERPROFILE%\.ssh\authorized_keys` instead of `administrators_authorized_keys`, or the ACL on that file is wrong. Recheck Step 3b.

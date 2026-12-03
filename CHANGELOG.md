@@ -2,6 +2,17 @@
 
 ## Unreleased (2.6.0)
 
+Setup gets shorter: a Setup window, a one-click SSH helper, and an optional start with Windows. Adobe Express is gone. No bridge endpoint changes apart from the removed `/express/*` routes.
+
+### Added
+
+- **Setup window** (first start, tray → *Setup…*, Bridge status → *Setup…*): checks that Tailscale is installed and connected, that the bridge is listening and that OpenSSH Server is running, with buttons to open the Tailscale download page and to set up the Muse connection. It is shown once on the first start (`settings.json`) and refreshes while open.
+- **`helpers/setup-ssh.ps1`**, started elevated from the Setup window (one UAC prompt): installs OpenSSH Server if missing, sets sshd to Automatic and starts it, creates the firewall rule `DeskBridge sshd (Tailscale only)` (TCP 22 from `100.64.0.0/10`; disables the default `OpenSSH-Server-In-TCP` rule only if it allows any address, and says so), and adds one validated public key to `administrators_authorized_keys` (admins, with an sshd-compatible ACL) or `~/.ssh/authorized_keys`, without duplicates. Idempotent; `-DryRun` / `-WhatIf` changes nothing; `-PublicKey` and `-NoPrompt` allow scripted use.
+- **Start with Windows** checkbox in Bridge status: a per-user `HKCU\...\Run` value `DeskBridge` = `"<exe>" --minimized`. Off by default.
+- `--minimized`: start in the tray with the bridge running and no window; tray → *Open DeskBridge window* shows it.
+- Command-line helpers that open no window, for scripts and tests: `--autostart on|off|status`, `--setup-report FILE`, `--setup-snapshot FILE.png`.
+- SECURITY.md notes on the elevated helper and the autostart value; SETUP.md and README lead with the Setup window and keep the manual steps as a fallback.
+
 ### Removed
 
 - Adobe Express integration: the in-app Express window (`ExpressForm`), the `/express/detect`, `/express/launch`, `/express/eval` and `/express/window-info` routes, the tray item and sidebar button, and Express detection in `/info`. Those `/express/*` routes now return the normal unknown-endpoint 404. The main Muse window, WebGuard hardening for it, and generic `/ui/*` automation remain.
