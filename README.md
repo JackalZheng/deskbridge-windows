@@ -18,7 +18,7 @@ Pre-built **DeskBridge** releases will appear on this repository's [Releases](ht
 
 Until then, you can:
 
-- Build from source (see [SETUP.md](SETUP.md#build-from-source)). On an x64 PC such as a typical Intel/AMD Windows laptop, publish with `-r win-x64`.
+- Build from source (see [SETUP.md](SETUP.md#build-from-source)). The project does not hardcode a RID; publish with `-r win-x64` or `-r win-arm64`.
 - Use the last upstream prebuild, [v2.3.1 of Muse Desktop for Windows](https://github.com/treshepard/muse-desktop-windows/releases/tag/v2.3.1). That zip is **Windows on ARM64** only (`Muse.exe`), and is the upstream product name, not DeskBridge.
 
 The prebuilt binaries are unsigned. After you download a zip or build the exe, check the SHA-256 yourself and compare it with the hash published alongside the release (when one exists):

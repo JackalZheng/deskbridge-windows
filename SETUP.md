@@ -163,18 +163,18 @@ Older unofficial builds used `%LocalAppData%\MuseDesktop`. On first launch, if `
 
 ## Build from source
 
-Requires the .NET 8 SDK. The project file is `DeskBridge.csproj`. It still sets `<RuntimeIdentifier>win-arm64</RuntimeIdentifier>` (the upstream default). Passing `-r` on the command line overrides that RID for both `dotnet build` and `dotnet publish`.
+Requires the .NET 8 SDK. The project file is `DeskBridge.csproj`. It does not hardcode a RuntimeIdentifier; pass `-r` to choose the target (this is required for a self-contained publish).
 
 ```powershell
 git clone https://github.com/JackalZheng/deskbridge-windows.git
 cd deskbridge-windows
-# ARM64 (matches the csproj default):
-dotnet publish DeskBridge.csproj -c Release -r win-arm64 --self-contained
-# x64 (Intel/AMD), including this kind of laptop:
+# x64 (Intel/AMD):
 dotnet publish DeskBridge.csproj -c Release -r win-x64 --self-contained
+# ARM64 (Snapdragon):
+dotnet publish DeskBridge.csproj -c Release -r win-arm64 --self-contained
 ```
 
-A plain `dotnet build DeskBridge.csproj` without `-r` targets **win-arm64**, even on an x64 PC. On x64 always pass `-r win-x64`.
+A plain `dotnet build DeskBridge.csproj` without `-r` targets the machine you are building on (on an x64 PC, that is win-x64). Always pass `-r` when you want a specific RID, and when you publish.
 
 Output lands in `bin\Release\net8.0-windows\<rid>\publish\`. The project is a single .NET 8 WinForms app (`Program.cs`, `MainForm.cs`, `BridgeServer.cs`, `BridgeApps.cs`, `ExpressForm.cs`, `GxButton.cs`) with no third-party dependencies beyond WebView2.
 

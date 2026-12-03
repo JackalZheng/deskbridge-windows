@@ -17,7 +17,7 @@ First DeskBridge release on top of the upstream Muse Desktop for Windows 2.3.1 s
 - Corrected file-endpoint names (`/files/read-text`, `/files/read-base64`, `/files/write-text`, `/files/write-base64`) and documented `/ui/set-text`, `/log`, `/resolve/queue-script`, and `/express/window-info`.
 - Added request examples and a status-code table derived from the code.
 - Expanded the OpenSSH Server setup (including `administrators_authorized_keys` and its ACL).
-- Documented the x64 build (`dotnet publish … -r win-x64` overrides the csproj `win-arm64` RID).
+- Removed the hardcoded `win-arm64` RuntimeIdentifier from the project file. Pass `-r win-x64` or `-r win-arm64` when publishing; a plain `dotnet build` targets the machine you are on.
 - Resolve API limits live in one place ([BRIDGE.md — Known limits](BRIDGE.md#known-limits)).
 
 ## 2.3.1 — 2026-11-12 (upstream)

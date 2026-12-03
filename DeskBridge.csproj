@@ -8,7 +8,6 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <AssemblyName>DeskBridge</AssemblyName>
     <RootNamespace>MuseDesktop</RootNamespace>
