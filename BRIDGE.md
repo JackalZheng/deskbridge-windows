@@ -178,4 +178,4 @@ Fixed in 2.5.0: the all-interfaces bind, the non-constant-time token compare, th
 - **No TLS** (Tailscale encrypts the tailnet leg).
 - **No single-instance guard.**
 - **Windows clipboard history** may keep a copy of the token after **Copy token**.
-- **WebView2 SDK package** (1.0.2903.40) is older than the current release; the runtime itself updates through Windows.
+- **WebView2 runtime** updates through Windows; the project references SDK 1.0.4370.26.

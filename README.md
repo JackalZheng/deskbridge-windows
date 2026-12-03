@@ -14,14 +14,14 @@ The original project was created by Tré Shepard utilizing Muse, Meta's personal
 
 ## Download
 
-Pre-built **DeskBridge** releases will appear on this repository's [Releases](https://github.com/JackalZheng/deskbridge-windows/releases) page (a single zip, no installer). There is no DeskBridge release yet.
+Pre-built **DeskBridge** releases are on this repository's [Releases](https://github.com/JackalZheng/deskbridge-windows/releases) page (a zip for each architecture, no installer). The current release is [v2.5.0](https://github.com/JackalZheng/deskbridge-windows/releases/tag/v2.5.0).
 
-Until then, you can:
+You can also:
 
 - Build from source (see [SETUP.md](SETUP.md#build-from-source)). The project does not hardcode a RID; publish with `-r win-x64` or `-r win-arm64`.
 - Use the last upstream prebuild, [v2.3.1 of Muse Desktop for Windows](https://github.com/treshepard/muse-desktop-windows/releases/tag/v2.3.1). That zip is **Windows on ARM64** only (`Muse.exe`), and is the upstream product name, not DeskBridge.
 
-The prebuilt binaries are unsigned. After you download a zip or build the exe, check the SHA-256 yourself and compare it with the hash published alongside the release (when one exists):
+The prebuilt binaries are unsigned. After you download a zip or build the exe, check the SHA-256 yourself and compare it with the hash published alongside the release:
 
 ```powershell
 Get-FileHash .\DeskBridge.exe -Algorithm SHA256

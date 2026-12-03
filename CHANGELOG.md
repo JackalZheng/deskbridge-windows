@@ -17,6 +17,7 @@ Security hardening release. Behaviour that changes for callers: the bridge no lo
 - **WebView2:** DevTools, host objects and web messaging off; `file:`/`ftp:` navigation cancelled; pop-ups only for http(s); `/express/eval` limited to Adobe pages, 256 KB, 60 s timeout.
 - **Migration:** the MuseDesktop → DeskBridge copy skips symlinks and junctions.
 - `.gitignore` excludes the token, audit logs and `.env` files.
+- `Microsoft.Web.WebView2` package raised from 1.0.2903.40 to 1.0.4370.26.
 
 ### Added
 

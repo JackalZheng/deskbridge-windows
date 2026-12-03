@@ -45,7 +45,7 @@ These are deliberate or not worth the behaviour change. Know them before you giv
 6. **Clipboard history.** If Windows clipboard history (Win+V) or a clipboard manager is on, it may keep a copy of the token after the 60 s auto-clear. Turn it off or clear it.
 7. **Main window is a general browser.** The main window loads muse.ai and can navigate anywhere; its sign-in profile is shared with whatever it opens. It has no host objects or web messaging, and browser pages cannot call the bridge (Origin check), but do not browse untrusted sites in it.
 8. **Single instance is not enforced.** A second copy cannot bind port 8765 while the first holds it; an old copy built before 2.5.0 still listens on all interfaces until it is closed. Quit old copies after upgrading.
-9. **WebView2 SDK.** The project references `Microsoft.Web.WebView2` 1.0.2903.40. The *runtime* updates itself through Windows, which is what matters for browser fixes; bumping the SDK package is a maintenance task, not a known vulnerability.
+9. **WebView2 SDK.** The project references `Microsoft.Web.WebView2` 1.0.4370.26 (current at the 2.5.0 release). The *runtime* still updates itself through Windows, which is what matters for browser fixes.
 10. **Unsigned builds.** Releases are not code-signed; verify hashes of downloads (see README).
 
 ## Operating advice
