@@ -1179,9 +1179,53 @@ public sealed class BridgeServer : IDisposable
     {
         var from = RequirePath(req, "from");
         var to = RequirePath(req, "to");
+        if (!File.Exists(from)) throw new BridgeException("not found: " + from);
         Directory.CreateDirectory(to);
-        ZipFile.ExtractToDirectory(from, to, overwriteFiles: GetBool(req, "overwrite"));
+
+        using var archive = ZipFile.OpenRead(from);
+        ValidateZipEntries(archive, to);
+        archive.ExtractToDirectory(to, overwriteFiles: GetBool(req, "overwrite"));
         return new { from, to };
+    }
+
+    private const int MaxUnzipEntries = 100_000;
+    private const long MaxUnzipBytes = 10L * 1024 * 1024 * 1024;
+
+    // Zip slip: an entry named ..\..\Startup\x.exe, an absolute path or an
+    // NTFS stream (a:b) must not be written outside the target folder. The
+    // framework refuses most of these too; this check is explicit so it does
+    // not depend on that, and it also bounds entry count and expanded size.
+    internal static void ValidateZipEntries(ZipArchive archive, string target)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        var rootPrefix = root + Path.DirectorySeparatorChar;
+        long total = 0;
+        var count = 0;
+        foreach (var entry in archive.Entries)
+        {
+            if (++count > MaxUnzipEntries)
+            {
+                throw new BridgeException("zip has too many entries (limit " + MaxUnzipEntries + ")");
+            }
+            total += entry.Length;
+            if (total > MaxUnzipBytes)
+            {
+                throw new BridgeException("zip expands beyond the 10 GB limit");
+            }
+            var name = entry.FullName;
+            var segments = name.Split('/', '\\');
+            if (name.Length == 0 || name.Contains(':') || name[0] == '/' || name[0] == '\\' ||
+                segments.Any(seg => seg == ".."))
+            {
+                throw new BridgeException("unsafe zip entry refused: " + Clip(name, 120));
+            }
+            var dest = Path.GetFullPath(Path.Combine(root, name));
+            if (!dest.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(dest, root, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BridgeException("unsafe zip entry refused: " + Clip(name, 120));
+            }
+        }
     }
 
     private object FilesHash(Request req)
