@@ -19,7 +19,7 @@ using Microsoft.VisualBasic.FileIO;
 namespace MuseDesktop;
 
 /// <summary>
-/// Muse Bridge: a small authenticated HTTP/JSON API served by the app
+/// DeskBridge: a small authenticated HTTP/JSON API served by the app
 /// itself, so Muse (over your private Tailscale network) can manage
 /// files, run programs, drive Resolve and Adobe Express on this PC.
 /// See BRIDGE.md for the design. Raw TcpListener instead of HttpListener
@@ -346,7 +346,9 @@ public sealed class BridgeServer : IDisposable
 
         if (path == "/health")
         {
-            return (200, Ok(new { bridge = "muse", version = "2.3.1", running = Running, paused = Paused }));
+            var ver = typeof(BridgeServer).Assembly.GetName().Version;
+            var version = ver is null ? "2.4.0" : $"{ver.Major}.{ver.Minor}.{ver.Build}";
+            return (200, Ok(new { bridge = "deskbridge", version, running = Running, paused = Paused }));
         }
 
         if (req.Auth != "Bearer " + Token)
@@ -356,7 +358,7 @@ public sealed class BridgeServer : IDisposable
         }
         if (Paused)
         {
-            return (423, Err("bridge is paused on the laptop — resume it from the Muse tray icon"));
+            return (423, Err("bridge is paused on the laptop — resume it from the DeskBridge tray icon"));
         }
 
         try

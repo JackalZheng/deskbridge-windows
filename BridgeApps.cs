@@ -125,7 +125,7 @@ internal static class BridgeApps
             ?? throw new Exception("No real python.exe found (the Windows Store stub does not count). " +
                                    "Install Python 3.10-3.12 from python.org and retry.");
         var helper = Path.Combine(AppContext.BaseDirectory, "helpers", "resolve_helper.py");
-        if (!File.Exists(helper)) throw new Exception("resolve_helper.py missing next to Muse.exe: " + helper);
+        if (!File.Exists(helper)) throw new Exception("resolve_helper.py missing next to DeskBridge.exe: " + helper);
 
         var paramsJson = "{}";
         if (reqJsonHas(req, "params"))

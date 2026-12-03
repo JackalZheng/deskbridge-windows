@@ -19,7 +19,7 @@ public sealed class ExpressForm : Form
 
     public ExpressForm(string dataDir)
     {
-        Text = "Adobe Express — Muse Bridge";
+        Text = "Adobe Express — DeskBridge";
         Width = 1280;
         Height = 860;
         MinimumSize = new Size(640, 480);
@@ -46,7 +46,7 @@ public sealed class ExpressForm : Form
             catch (Exception ex)
             {
                 MessageBox.Show("Could not open Adobe Express: " + ex.Message,
-                    "Muse Bridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    "DeskBridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         };
         FormClosing += (_, e) =>
