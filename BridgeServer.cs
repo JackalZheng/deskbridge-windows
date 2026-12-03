@@ -27,7 +27,17 @@ namespace MuseDesktop;
 /// </summary>
 public sealed class BridgeServer : IDisposable
 {
-    public const int Port = 8765;
+    public const int DefaultPort = 8765;
+
+    /// <summary>
+    /// 8765, or DESKBRIDGE_PORT (1024-65535) so a second copy, or a test run,
+    /// can run beside an existing instance without touching its port.
+    /// </summary>
+    public static readonly int Port = ResolvePort();
+
+    private static int ResolvePort() =>
+        int.TryParse(Environment.GetEnvironmentVariable("DESKBRIDGE_PORT"), out var p) &&
+        p is >= 1024 and <= 65535 ? p : DefaultPort;
     private const long MaxBodyBytes = 64 * 1024 * 1024;
     private const long MaxReadFileBytes = 25 * 1024 * 1024;
 
