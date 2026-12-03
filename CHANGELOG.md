@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 2.6.1
+## 2.6.1 — 2026-12-03
 
 Faster, safer `helpers/setup-ssh.ps1`. The Setup window flow is the same; this is the script it launches.
 
