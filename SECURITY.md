@@ -29,9 +29,15 @@ Include the version (`/health` → `data.version`), what you did, and what happe
 | Audit log | Every call is logged with time, peer IP, route, status and a summary of the call (paths, process names, window titles; free-form payloads such as script text and file contents are logged by length only). Rotated at 10 MB, 5 archives kept. |
 | Command construction | Resolve helper is started with an argument list (no shell string), the action name must match `^[a-z][a-z0-9_]{0,63}$`, and its temp files live in a per-call GUID folder under `%TEMP%\DeskBridge` that is deleted afterwards. `/files/reveal` rejects paths containing `"`. |
 | Unzip | `/files/unzip` validates each entry (no absolute paths, drive letters, `..` or alternate data streams), and caps entries (100,000) and expanded size (10 GB). |
-| WebView2 windows | DevTools, host objects and web messaging are off. `file:` and `ftp:` navigation is cancelled. Pop-ups open only for http(s). `/express/eval` only runs on an Adobe page, is limited to 256 KB of script and times out after 60 s. |
+| WebView2 windows | DevTools, host objects and web messaging are off. `file:` and `ftp:` navigation is cancelled. Pop-ups open only for http(s). |
 | Migration | The one-time `MuseDesktop` → `DeskBridge` copy skips symlinks and junctions. |
 | Repository hygiene | `.gitignore` excludes the token, audit logs and `.env` files. |
+
+## Setup helpers (2.6.0)
+
+- **One-click SSH setup.** The Setup window's *Set up Muse connection…* button starts `helpers\setup-ssh.ps1` with a UAC prompt. Before the prompt, a dialog shows the script's full path. The script only installs/starts OpenSSH Server, adds a Tailscale-only firewall rule (and disables the default any-source rule), and appends one syntactically validated public key (no `command=` or other option prefixes are accepted) to the authorized-keys file with a restrictive ACL. It never reads or sends the bridge token.
+- **Start with Windows** is a per-user `HKCU\...\Run` value, off by default, removed by unticking the box. No administrator rights.
+- **`settings.json`** in the data folder holds one flag (setup window already shown); no secrets.
 
 ## By design and residual risks
 
@@ -47,6 +53,8 @@ These are deliberate or not worth the behaviour change. Know them before you giv
 8. **Single instance is not enforced.** A second copy cannot bind port 8765 while the first holds it; an old copy built before 2.5.0 still listens on all interfaces until it is closed. Quit old copies after upgrading.
 9. **WebView2 SDK.** The project references `Microsoft.Web.WebView2` 1.0.4370.26 (current at the 2.5.0 release). The *runtime* still updates itself through Windows, which is what matters for browser fixes.
 10. **Unsigned builds.** Releases are not code-signed; verify hashes of downloads (see README).
+11. **The setup script runs elevated from the app folder.** If that folder is writable by your normal user (a download in `Downloads`, a folder on another drive), malware running as you could replace `setup-ssh.ps1` and gain administrator rights the next time you click the button. Keep DeskBridge in a folder only you control and that malware cannot already write to, or install it under `Program Files`; the confirmation dialog shows the path so you can check it.
+12. **Start with Windows** stores the path of the exe; whoever can change that registry value or the exe runs code at your sign-in. That is the same trust boundary as the token file (anything running as you).
 
 ## Operating advice
 

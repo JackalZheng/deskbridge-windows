@@ -25,14 +25,19 @@ public sealed class MainForm : Form
 
     private BridgeServer? _bridge;
     private NotifyIcon? _tray;
-    private ExpressForm? _expressForm;
+    private readonly AppSettings _settings;
+    private bool _startHidden;
+    private bool _everShown;
+    private bool _requestExit;
     private System.Windows.Forms.Timer? _clipboardTimer;
     private Button _btnBack = null!;
     private Button _btnForward = null!;
     private Label _urlLabel = null!;
 
-    public MainForm()
+    public MainForm(bool startHidden = false)
     {
+        _startHidden = startHidden;
+        _settings = AppSettings.Load(_dataDir);
         Text = "DeskBridge";
         Width = 1240;
         Height = 820;
@@ -47,7 +52,53 @@ public sealed class MainForm : Form
         RestoreSavedBounds();
 
         Load += OnLoad;
+        Shown += (_, _) =>
+        {
+            _everShown = true;
+            // First run: open the Setup window once the main window is up.
+            BeginInvoke(new Action(MaybeShowFirstRunSetup));
+        };
         FormClosing += OnClosing;
+
+        if (_startHidden)
+        {
+            // Create the window handle now so closing from the tray works even
+            // though the window is never shown (Load, and with it the WebView,
+            // waits for the first time the window is opened).
+            _ = Handle;
+        }
+    }
+
+    // --minimized: the app starts in the tray with the bridge running and no
+    // window. "Open DeskBridge window" in the tray menu shows it.
+    protected override void SetVisibleCore(bool value)
+    {
+        base.SetVisibleCore(_startHidden ? false : value);
+    }
+
+    private void MaybeShowFirstRunSetup()
+    {
+        if (_settings.SetupWizardShown || IsDisposed) return;
+        _settings.SetupWizardShown = true;
+        _settings.Save(_dataDir);
+        ShowSetup(this);
+    }
+
+    private void ShowSetup(IWin32Window? owner)
+    {
+        using var form = new SetupForm(_bridge);
+        form.ShowDialog(owner);
+    }
+
+    private void ShowMainWindow()
+    {
+        _startHidden = false;
+        Show();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        Activate();
     }
 
     // ---------- Navigation (v2.3, Opera GX style) ----------
@@ -118,12 +169,9 @@ public sealed class MainForm : Form
         topGroup.Controls.Add(btnHome);
         sidebar.Controls.Add(topGroup);
 
-        var bottomGroup = new Panel { Dock = DockStyle.Bottom, Height = 116, BackColor = Color.Transparent };
-        var btnExpress = SideButton("\uE8B9", "Adobe Express window", () => ShowExpressWindow());
-        btnExpress.Location = new Point(6, 6);
+        var bottomGroup = new Panel { Dock = DockStyle.Bottom, Height = 62, BackColor = Color.Transparent };
         var btnBridge = SideButton("\uE713", "Bridge status", () => ShowBridgeStatus());
-        btnBridge.Location = new Point(6, 60);
-        bottomGroup.Controls.Add(btnExpress);
+        btnBridge.Location = new Point(6, 6);
         bottomGroup.Controls.Add(btnBridge);
         sidebar.Controls.Add(bottomGroup);
 
@@ -276,27 +324,6 @@ public sealed class MainForm : Form
             _bridge = new BridgeServer(_dataDir);
             BridgeServer.UiThreadInvoke = action => BeginInvoke(action);
             _bridge.Start();
-
-            BridgeApps.ExpressOpenWindow = () => BeginInvoke(new Action(ShowExpressWindow));
-            BridgeApps.ExpressEvalJs = script =>
-            {
-                var tcs = new TaskCompletionSource<string>();
-                BeginInvoke(new Action(async () =>
-                {
-                    try
-                    {
-                        ShowExpressWindow();
-                        tcs.TrySetResult(await _expressForm!.EvalAsync(script));
-                    }
-                    catch (Exception ex)
-                    {
-                        tcs.TrySetResult("{\"error\":" + JsonSerializer.Serialize(ex.Message) + "}");
-                    }
-                }));
-                return tcs.Task;
-            };
-            BridgeApps.ExpressWindowInfo = () =>
-                _expressForm?.Info() ?? new { ready = false, note = "express window not opened yet" };
         }
         catch (Exception ex)
         {
@@ -307,21 +334,12 @@ public sealed class MainForm : Form
 
     private string? LastBridgeError { get; set; }
 
-    private void ShowExpressWindow()
-    {
-        _expressForm ??= new ExpressForm(_dataDir);
-        if (!_expressForm.Visible)
-        {
-            _expressForm.Show();
-        }
-        _expressForm.Activate();
-    }
-
     private void SetupTray()
     {
         var menu = new ContextMenuStrip();
+        menu.Items.Add("Open DeskBridge window", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Bridge status…", null, (_, _) => ShowBridgeStatus());
-        menu.Items.Add("Open Adobe Express window", null, (_, _) => ShowExpressWindow());
+        menu.Items.Add("Setup…", null, (_, _) => ShowSetup(Visible ? this : null));
         menu.Items.Add(new ToolStripSeparator());
         var pauseItem = new ToolStripMenuItem("Pause bridge");
         pauseItem.Click += (_, _) =>
@@ -332,7 +350,7 @@ public sealed class MainForm : Form
             UpdateTrayText();
         };
         menu.Items.Add(pauseItem);
-        menu.Items.Add("Quit DeskBridge", null, (_, _) => Close());
+        menu.Items.Add("Quit DeskBridge", null, (_, _) => RequestExit());
 
         _tray = new NotifyIcon
         {
@@ -340,7 +358,7 @@ public sealed class MainForm : Form
             ContextMenuStrip = menu,
             Visible = true,
         };
-        _tray.DoubleClick += (_, _) => ShowBridgeStatus();
+        _tray.DoubleClick += (_, _) => ShowMainWindow();
         UpdateTrayText();
     }
 
@@ -366,7 +384,7 @@ public sealed class MainForm : Form
         {
             Text = "DeskBridge",
             Width = 560,
-            Height = 430,
+            Height = 600,
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
@@ -430,20 +448,106 @@ public sealed class MainForm : Form
             var ts = addresses.FirstOrDefault(a => !a.Contains("127.0.0.1"));
             Clipboard.SetText(ts ?? addresses[0]);
         };
+        var autoStart = new CheckBox
+        {
+            Text = "Start DeskBridge when I sign in to Windows (hidden in the tray)",
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            Padding = new Padding(10, 0, 0, 0),
+            Checked = AutoStart.IsEnabled(),
+        };
+        var updatingAutoStart = false;
+        autoStart.CheckedChanged += (_, _) =>
+        {
+            if (updatingAutoStart) return;
+            try
+            {
+                AutoStart.Set(autoStart.Checked);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(form, "Could not change this setting: " + ex.Message, "DeskBridge",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                updatingAutoStart = true;
+                autoStart.Checked = AutoStart.IsEnabled();
+                updatingAutoStart = false;
+            }
+        };
+        var setup = new Button { Text = "Setup… (Tailscale, SSH)", Dock = DockStyle.Bottom, Height = 34 };
+        setup.Click += (_, _) => ShowSetup(form);
         form.Controls.Add(label);
+        form.Controls.Add(setup);
+        form.Controls.Add(autoStart);
         form.Controls.Add(copyAddr);
         form.Controls.Add(copyToken);
-        form.ShowDialog(this);
+        form.ShowDialog(Visible ? this : null);
+    }
+
+    // The window Close button and Alt+F4 hide to the tray. Only an explicit
+    // quit (tray → Quit DeskBridge), Application.Exit, or Windows shutdown /
+    // logoff actually exits and stops the bridge.
+    internal static bool ShouldHideToTray(CloseReason reason, bool requestExit)
+        => !requestExit && reason == CloseReason.UserClosing;
+
+    private void RequestExit()
+    {
+        _requestExit = true;
+        Close();
+    }
+
+    private void HideToTray()
+    {
+        Hide();
+        if (_everShown) SaveWindowBounds();
+        MaybeShowCloseToTrayTip();
+    }
+
+    private void MaybeShowCloseToTrayTip()
+    {
+        if (!_everShown || _settings.CloseToTrayTipShown || _tray is null) return;
+        _settings.CloseToTrayTipShown = true;
+        _settings.Save(_dataDir);
+        try
+        {
+            _tray.BalloonTipTitle = "DeskBridge is still running";
+            _tray.BalloonTipText =
+                "The window was hidden to the system tray. The bridge stays on. " +
+                "To quit, right-click the tray icon and choose Quit DeskBridge.";
+            _tray.BalloonTipIcon = ToolTipIcon.Info;
+            _tray.ShowBalloonTip(5000);
+        }
+        catch { /* balloon tips are optional */ }
     }
 
     private void OnClosing(object? sender, FormClosingEventArgs e)
     {
+        if (ShouldHideToTray(e.CloseReason, _requestExit))
+        {
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
+
         try
         {
-            if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
+            if (_tray is not null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+                _tray = null;
+            }
             _bridge?.Dispose();
+            _bridge = null;
         }
         catch { }
+        SaveWindowBounds();
+    }
+
+    private void SaveWindowBounds()
+    {
+        // A window that was never shown (started with --minimized) has no
+        // position worth saving; keep the one from the last real session.
+        if (!_everShown) return;
         try
         {
             Directory.CreateDirectory(_dataDir);
