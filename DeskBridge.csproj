@@ -8,18 +8,17 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
-    <AssemblyName>Muse</AssemblyName>
+    <AssemblyName>DeskBridge</AssemblyName>
     <RootNamespace>MuseDesktop</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.3.1</Version>
-    <Product>Muse</Product>
-    <Description>Muse desktop app for Windows on ARM — muse.ai in its own window, plus the Muse Bridge for local files, Resolve and Adobe Express.</Description>
+    <Version>2.5.0</Version>
+    <Product>DeskBridge</Product>
+    <Description>Desktop app for Muse (Meta) on Windows — muse.ai in its own window, plus DeskBridge for local files, Resolve and Adobe Express. Not affiliated with Meta.</Description>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
   </ItemGroup>
 
   <ItemGroup>

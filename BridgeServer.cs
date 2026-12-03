@@ -19,7 +19,7 @@ using Microsoft.VisualBasic.FileIO;
 namespace MuseDesktop;
 
 /// <summary>
-/// Muse Bridge: a small authenticated HTTP/JSON API served by the app
+/// DeskBridge: a small authenticated HTTP/JSON API served by the app
 /// itself, so Muse (over your private Tailscale network) can manage
 /// files, run programs, drive Resolve and Adobe Express on this PC.
 /// See BRIDGE.md for the design. Raw TcpListener instead of HttpListener
@@ -27,11 +27,23 @@ namespace MuseDesktop;
 /// </summary>
 public sealed class BridgeServer : IDisposable
 {
-    public const int Port = 8765;
+    public const int DefaultPort = 8765;
+
+    /// <summary>
+    /// 8765, or DESKBRIDGE_PORT (1024-65535) so a second copy, or a test run,
+    /// can run beside an existing instance without touching its port.
+    /// </summary>
+    public static readonly int Port = ResolvePort();
+
+    private static int ResolvePort() =>
+        int.TryParse(Environment.GetEnvironmentVariable("DESKBRIDGE_PORT"), out var p) &&
+        p is >= 1024 and <= 65535 ? p : DefaultPort;
     private const long MaxBodyBytes = 64 * 1024 * 1024;
     private const long MaxReadFileBytes = 25 * 1024 * 1024;
 
-    private readonly TcpListener _listener;
+    private readonly List<TcpListener> _listeners = new();
+    private readonly List<string> _bound = new();
+    private readonly object _listenLock = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly string _dataDir;
     private readonly object _logLock = new();
@@ -54,7 +66,8 @@ public sealed class BridgeServer : IDisposable
     public string LastAuthFailureCategory { get; private set; } = "";
     public string LastAuthFailureReceivedFingerprint { get; private set; } = "";
     public string LastAuthFailureAt { get; private set; } = "";
-    public int AuthFailureCount { get; private set; }
+    private int _authFailureCount;
+    public int AuthFailureCount => Volatile.Read(ref _authFailureCount);
 
     public string ExpectedTokenFingerprint => Fingerprint(Token);
 
@@ -63,6 +76,18 @@ public sealed class BridgeServer : IDisposable
         if (string.IsNullOrEmpty(value)) return "";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
         return Convert.ToHexString(hash)[..8].ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Constant-time check of the Authorization header against the token.
+    /// Both sides are hashed first so the comparison always runs over two
+    /// 32-byte buffers: a length mismatch neither throws nor short-circuits.
+    /// </summary>
+    internal bool TokenMatches(string? authHeader)
+    {
+        var expected = SHA256.HashData(Encoding.UTF8.GetBytes("Bearer " + Token));
+        var given = SHA256.HashData(Encoding.UTF8.GetBytes(authHeader ?? ""));
+        return CryptographicOperations.FixedTimeEquals(expected, given);
     }
 
     private void RecordAuthFailure(Request req)
@@ -89,9 +114,9 @@ public sealed class BridgeServer : IDisposable
         LastAuthFailureCategory = category;
         LastAuthFailureReceivedFingerprint = received.Length > 0 ? Fingerprint(received) : "";
         LastAuthFailureAt = DateTimeOffset.Now.ToString("o");
-        AuthFailureCount++;
+        Interlocked.Increment(ref _authFailureCount);
         Log(req.Path, $"auth-fail {category} received_fp={LastAuthFailureReceivedFingerprint} " +
-                      $"expected_fp={ExpectedTokenFingerprint}");
+                      $"expected_fp={ExpectedTokenFingerprint}", req.RemoteIp);
     }
     public bool Running { get; private set; }
     public string? LastError { get; private set; }
@@ -101,7 +126,49 @@ public sealed class BridgeServer : IDisposable
         _dataDir = dataDir;
         Directory.CreateDirectory(dataDir);
         Token = LoadOrCreateToken();
-        _listener = new TcpListener(IPAddress.Any, Port);
+    }
+
+    /// <summary>The IPv4 addresses the bridge is currently listening on.</summary>
+    public string[] BindAddresses
+    {
+        get { lock (_listenLock) return _bound.ToArray(); }
+    }
+
+    // ---------- Who may connect ----------
+    // The bridge never binds IPAddress.Any. It listens on loopback plus any
+    // local Tailscale address (100.64.0.0/10), and additionally refuses a
+    // connection whose peer is outside those two ranges.
+
+    internal static bool IsTailnet(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+    }
+
+    internal static bool IsAllowedPeer(IPAddress? ip) =>
+        ip is not null && (IPAddress.IsLoopback(ip) || IsTailnet(ip));
+
+    internal static List<IPAddress> TailnetAddresses()
+    {
+        var found = new List<IPAddress>();
+        try
+        {
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                foreach (var addr in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (addr.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        IsTailnet(addr.Address))
+                    {
+                        found.Add(addr.Address);
+                    }
+                }
+            }
+        }
+        catch { /* report what we have */ }
+        return found;
     }
 
     private string TokenPath => Path.Combine(_dataDir, "bridge-token.txt");
@@ -116,6 +183,7 @@ public sealed class BridgeServer : IDisposable
                 var existing = File.ReadAllText(TokenPath).Trim();
                 if (existing.Length >= 24)
                 {
+                    RestrictToCurrentUser(TokenPath); // tighten a file written by an older build
                     return existing;
                 }
             }
@@ -123,44 +191,120 @@ public sealed class BridgeServer : IDisposable
         catch { /* regenerate below */ }
 
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        File.WriteAllText(TokenPath, token);
+        WriteTokenFile(token);
         return token;
     }
 
     public string RegenerateToken()
     {
         Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        File.WriteAllText(TokenPath, Token);
+        WriteTokenFile(Token);
         return Token;
+    }
+
+    // Create the file empty, lock its ACL down, and only then put the secret
+    // in it, so there is no window where it is readable under a looser ACL.
+    private void WriteTokenFile(string token)
+    {
+        if (!File.Exists(TokenPath)) File.WriteAllText(TokenPath, "");
+        RestrictToCurrentUser(TokenPath);
+        File.WriteAllText(TokenPath, token);
+    }
+
+    // The default %LocalAppData% ACL is already per-user, but a copied,
+    // restored or redirected folder can carry a wider one. Make the token
+    // file readable by this user and SYSTEM only, with inheritance cut.
+    private static void RestrictToCurrentUser(string path)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var security = new System.Security.AccessControl.FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var me = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+            var system = new System.Security.Principal.SecurityIdentifier(
+                System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+            foreach (var sid in new[] { me, system })
+            {
+                security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    sid, System.Security.AccessControl.FileSystemRights.FullControl,
+                    System.Security.AccessControl.AccessControlType.Allow));
+            }
+            new FileInfo(path).SetAccessControl(security);
+        }
+        catch { /* best effort: never stop the bridge over an ACL call */ }
     }
 
     public void Start()
     {
         try
         {
-            _listener.Start();
+            StartListener(IPAddress.Loopback);
             Running = true;
-            _ = Task.Run(AcceptLoop);
         }
         catch (Exception ex)
         {
             LastError = ex.Message;
             Running = false;
+            return;
+        }
+        RefreshTailnetListeners();
+        // Tailscale may connect after the app started; pick up new addresses.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    await Task.Delay(30000, _stop.Token);
+                    RefreshTailnetListeners();
+                }
+            }
+            catch { /* stopping */ }
+        });
+    }
+
+    private void StartListener(IPAddress address)
+    {
+        var text = address.ToString();
+        lock (_listenLock)
+        {
+            if (_bound.Contains(text)) return;
+        }
+        var listener = new TcpListener(address, Port);
+        listener.Start();
+        lock (_listenLock)
+        {
+            _listeners.Add(listener);
+            _bound.Add(text);
+        }
+        _ = Task.Run(() => AcceptLoop(listener));
+    }
+
+    private void RefreshTailnetListeners()
+    {
+        foreach (var ip in TailnetAddresses())
+        {
+            try { StartListener(ip); }
+            catch (Exception ex) { Log("-", "tailnet bind failed " + ip + ": " + ex.Message); }
         }
     }
 
-    private async Task AcceptLoop()
+    private async Task AcceptLoop(TcpListener listener)
     {
         while (!_stop.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                client = await listener.AcceptTcpClientAsync(_stop.Token);
             }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
             catch
             {
-                break;
+                try { await Task.Delay(100, _stop.Token); } catch { break; }
+                continue;
             }
             _ = Task.Run(() => HandleClient(client));
         }
@@ -174,63 +318,149 @@ public sealed class BridgeServer : IDisposable
         public string Path = "";
         public string? Body;
         public string? Auth;
+        public IPAddress? RemoteIp;
+        public long ContentLength;
+        public string? Host;
+        public bool HasOrigin;
+        public bool HasSecFetch;
         public JsonDocument? Json;
         public JsonElement Root => Json!.RootElement;
     }
+
+    // Limits. Everything below is checked before a body is allocated, and
+    // before authentication succeeds only headers are ever read.
+    private const int MaxHeaderBytes = 32 * 1024;
+    private const int MaxHeaderLines = 100;
+    private const int HeaderDeadlineMs = 15_000;   // whole header block (slowloris)
+    private const int BodyDeadlineMs = 120_000;    // whole body, authenticated callers only
+    private const int MaxConcurrentConnections = 32;
+    private int _activeConnections;
 
     private void HandleClient(TcpClient client)
     {
         using (client)
         {
+            if (Interlocked.Increment(ref _activeConnections) > MaxConcurrentConnections)
+            {
+                Interlocked.Decrement(ref _activeConnections);
+                return; // over the cap: drop silently, cheapest possible response
+            }
+            System.Threading.Timer? deadline = null;
             try
             {
+                var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+                if (!IsAllowedPeer(remoteIp))
+                {
+                    return; // defense in depth: only loopback and Tailscale peers
+                }
                 client.ReceiveTimeout = 30000;
+                client.SendTimeout = 30000;
                 var stream = client.GetStream();
-                var req = ReadRequest(stream);
+                // Overall deadlines: a per-read timeout alone lets a client hold
+                // a slot by trickling one byte every few seconds.
+                deadline = new System.Threading.Timer(_ =>
+                {
+                    try { client.Close(); } catch { }
+                }, null, HeaderDeadlineMs, Timeout.Infinite);
+
+                var input = new BufferedStream(stream, 8192);
+                var req = ReadHeaders(input, out var headerStatus, out var headerError);
                 if (req is null)
                 {
+                    if (headerStatus != 0)
+                    {
+                        WriteResponse(stream, headerStatus, Err(headerError));
+                    }
+                    return;
+                }
+                req.RemoteIp = remoteIp;
+                var path = NormalizePath(req.Path);
+
+                // Reject before reading any body: an unauthenticated caller can
+                // make the server buffer nothing.
+                var early = Preflight(req, path);
+                if (early is { } rejected)
+                {
+                    DrainSmallBody(input, req);
+                    WriteResponse(stream, rejected.Item1, rejected.Item2);
                     return;
                 }
 
-                var (status, payload) = Dispatch(req);
+                deadline.Change(BodyDeadlineMs, Timeout.Infinite);
+                var bodyStatus = ReadBody(input, req);
+                if (bodyStatus != 0)
+                {
+                    WriteResponse(stream, bodyStatus, Err(bodyStatus == 413
+                        ? "request body too large (64 MB cap)"
+                        : "request body incomplete"));
+                    return;
+                }
+                deadline.Change(Timeout.Infinite, Timeout.Infinite);
+
+                var (status, payload) = Execute(req, path);
                 WriteResponse(stream, status, payload);
             }
             catch
             {
-                // Client went away mid-request; nothing useful to do.
+                // Client went away mid-request or hit a deadline; nothing useful to do.
+            }
+            finally
+            {
+                deadline?.Dispose();
+                Interlocked.Decrement(ref _activeConnections);
             }
         }
     }
 
-    private static Request? ReadRequest(NetworkStream stream)
+    private static string NormalizePath(string rawPath)
     {
-        // Read headers byte by byte until CRLFCRLF (requests are tiny).
+        var path = rawPath.TrimEnd('/');
+        return path.Length == 0 ? "/health" : path;
+    }
+
+    /// <summary>Reads and validates the request line and headers only.</summary>
+    private static Request? ReadHeaders(Stream input, out int errorStatus, out string error)
+    {
+        errorStatus = 0;
+        error = "";
         var headerBytes = new List<byte>();
         var window = new byte[4];
         int b;
-        while ((b = stream.ReadByte()) != -1)
+        var complete = false;
+        while ((b = input.ReadByte()) != -1)
         {
             headerBytes.Add((byte)b);
             window[0] = window[1]; window[1] = window[2]; window[2] = window[3]; window[3] = (byte)b;
             if (window[0] == '\r' && window[1] == '\n' && window[2] == '\r' && window[3] == '\n')
             {
+                complete = true;
                 break;
             }
-            if (headerBytes.Count > 64 * 1024)
+            if (headerBytes.Count > MaxHeaderBytes)
             {
+                errorStatus = 431;
+                error = "request headers too large";
                 return null;
             }
         }
-        if (headerBytes.Count == 0)
+        if (!complete)
         {
-            return null;
+            return null; // empty or truncated: nothing to answer
         }
 
         var headerText = Encoding.ASCII.GetString(headerBytes.ToArray());
         var lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        var first = lines[0].Split(' ');
-        if (first.Length < 2)
+        if (lines.Length == 0 || lines.Length > MaxHeaderLines)
         {
+            errorStatus = lines.Length == 0 ? 400 : 431;
+            error = lines.Length == 0 ? "malformed request" : "too many request headers";
+            return null;
+        }
+        var first = lines[0].Split(' ');
+        if (first.Length != 3 || !first[2].StartsWith("HTTP/1.", StringComparison.Ordinal))
+        {
+            errorStatus = 400;
+            error = "malformed request line";
             return null;
         }
         var rawPath = first[1].Split('?')[0];
@@ -245,7 +475,7 @@ public sealed class BridgeServer : IDisposable
             }
         }
         var req = new Request { Method = first[0], Path = rawPath };
-        long contentLength = 0;
+        var sawContentLength = false;
         foreach (var line in lines.Skip(1))
         {
             var idx = line.IndexOf(':');
@@ -254,35 +484,88 @@ public sealed class BridgeServer : IDisposable
             var value = line[(idx + 1)..].Trim();
             if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
             {
-                long.TryParse(value, out contentLength);
+                if (sawContentLength || !long.TryParse(value, out var cl) || cl < 0)
+                {
+                    errorStatus = 400;
+                    error = "invalid Content-Length";
+                    return null;
+                }
+                sawContentLength = true;
+                req.ContentLength = cl;
             }
-            if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+            else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                errorStatus = 400;
+                error = "Transfer-Encoding is not supported; send Content-Length";
+                return null;
+            }
+            else if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
             {
                 req.Auth = value;
             }
-        }
-
-        if (contentLength > 0)
-        {
-            if (contentLength > MaxBodyBytes)
+            else if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
             {
-                return null;
+                if (req.Host is not null)
+                {
+                    errorStatus = 400;
+                    error = "duplicate Host header";
+                    return null;
+                }
+                req.Host = value;
             }
-            var buf = new byte[contentLength];
-            int read = 0;
-            while (read < buf.Length)
+            else if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase))
             {
-                int n = stream.Read(buf, read, buf.Length - read);
-                if (n <= 0) break;
-                read += n;
+                req.HasOrigin = true;
             }
-            req.Body = Encoding.UTF8.GetString(buf, 0, read);
-            if (!string.IsNullOrWhiteSpace(req.Body))
+            else if (name.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase))
             {
-                try { req.Json = JsonDocument.Parse(req.Body); } catch { /* leave null */ }
+                // Only browsers send these, and page script cannot forge or remove them.
+                req.HasSecFetch = true;
             }
         }
         return req;
+    }
+
+    // Reads the (already declared) body. Returns 0 on success, else an HTTP status.
+    private static int ReadBody(Stream input, Request req)
+    {
+        var length = req.ContentLength;
+        if (length <= 0) return 0;
+        if (length > MaxBodyBytes) return 413;
+        var buf = new byte[length];
+        var read = 0;
+        while (read < buf.Length)
+        {
+            var n = input.Read(buf, read, buf.Length - read);
+            if (n <= 0) break;
+            read += n;
+        }
+        if (read < buf.Length) return 400;
+        req.Body = Encoding.UTF8.GetString(buf, 0, read);
+        if (!string.IsNullOrWhiteSpace(req.Body))
+        {
+            try { req.Json = JsonDocument.Parse(req.Body); } catch { /* leave null */ }
+        }
+        return 0;
+    }
+
+    // Consumes a small unread body so the client reliably sees our error
+    // response instead of a connection reset. Large bodies are not read.
+    private static void DrainSmallBody(Stream input, Request req)
+    {
+        try
+        {
+            var left = req.ContentLength;
+            if (left <= 0 || left > 64 * 1024) return;
+            var scratch = new byte[4096];
+            while (left > 0)
+            {
+                var n = input.Read(scratch, 0, (int)Math.Min(scratch.Length, left));
+                if (n <= 0) break;
+                left -= n;
+            }
+        }
+        catch { /* best effort */ }
     }
 
     private static void WriteResponse(NetworkStream stream, int status, string payload)
@@ -291,11 +574,16 @@ public sealed class BridgeServer : IDisposable
         var reason = status switch
         {
             200 => "OK", 400 => "Bad Request", 401 => "Unauthorized",
-            403 => "Forbidden", 404 => "Not Found", 423 => "Locked",
+            403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+            413 => "Payload Too Large", 423 => "Locked", 429 => "Too Many Requests",
+            431 => "Request Header Fields Too Large",
             _ => "Error",
         };
+        // No Access-Control-* headers, ever: browsers must not be able to
+        // read bridge responses cross-origin.
         var head = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\n" +
+            "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n" +
             $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n");
         stream.Write(head, 0, head.Length);
         stream.Write(body, 0, body.Length);
@@ -308,17 +596,25 @@ public sealed class BridgeServer : IDisposable
     private static string Err(string message) =>
         JsonSerializer.Serialize(new { ok = false, error = message });
 
-    private void Log(string path, string summary)
+    private const long MaxLogBytes = 10L * 1024 * 1024;
+    private const int LogArchives = 5;
+
+    private static string Clip(string value, int max) =>
+        value.Length <= max ? value : value[..max] + "…";
+
+    private void Log(string path, string summary, IPAddress? ip = null)
     {
         try
         {
             lock (_logLock)
             {
+                RotateLogIfNeeded();
                 var line = JsonSerializer.Serialize(new
                 {
                     t = DateTimeOffset.Now.ToString("o"),
-                    path,
-                    summary,
+                    ip = ip?.ToString(),
+                    path = Clip(path, 200),
+                    summary = Clip(summary, 600),
                 });
                 File.AppendAllText(LogPath, line + "\n");
             }
@@ -326,53 +622,248 @@ public sealed class BridgeServer : IDisposable
         catch { /* logging must never break the bridge */ }
     }
 
+    // Caller holds _logLock. bridge-log.jsonl -> .1 -> ... -> .5 (oldest dropped),
+    // so the log never grows beyond about 60 MB in total.
+    private void RotateLogIfNeeded()
+    {
+        var current = new FileInfo(LogPath);
+        if (!current.Exists || current.Length < MaxLogBytes) return;
+        var oldest = LogPath + "." + LogArchives;
+        if (File.Exists(oldest)) File.Delete(oldest);
+        for (var i = LogArchives - 1; i >= 1; i--)
+        {
+            var from = LogPath + "." + i;
+            if (File.Exists(from)) File.Move(from, LogPath + "." + (i + 1));
+        }
+        File.Move(LogPath, LogPath + ".1");
+    }
+
+    // What an audit line records about a call: short, non-secret fields
+    // (paths, program, window title) verbatim and clipped; free-form payloads
+    // (script, code, text, args, base64, ...) as a length only, so a secret
+    // inside a script or file body never lands in the log.
+    private static readonly HashSet<string> LoggedFields = new(StringComparer.Ordinal)
+    {
+        "path", "from", "to", "root", "program", "target", "title", "name",
+        "mode", "kind", "action", "pattern", "cwd",
+    };
+
+    private static string AuditDetail(Request req)
+    {
+        try
+        {
+            if (req.Json is null || req.Root.ValueKind != JsonValueKind.Object) return "";
+            var sb = new StringBuilder();
+            foreach (var prop in req.Root.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                var text = prop.Value.GetString() ?? "";
+                sb.Append(' ').Append(prop.Name);
+                if (LoggedFields.Contains(prop.Name)) sb.Append('=').Append(Clip(text, 150));
+                else sb.Append(".len=").Append(text.Length);
+            }
+            return sb.ToString();
+        }
+        catch { return ""; }
+    }
+
     public string[] RecentLog(int count = 50)
     {
         try
         {
-            if (!File.Exists(LogPath)) return Array.Empty<string>();
-            var lines = File.ReadAllLines(LogPath);
-            return lines.Skip(Math.Max(0, lines.Length - count)).ToArray();
+            count = Math.Clamp(count, 1, 1000);
+            lock (_logLock)
+            {
+                if (!File.Exists(LogPath)) return Array.Empty<string>();
+                var lines = File.ReadAllLines(LogPath);
+                return lines.Skip(Math.Max(0, lines.Length - count)).ToArray();
+            }
         }
         catch { return Array.Empty<string>(); }
     }
 
     // ---------- Routing ----------
 
-    private (int, string) Dispatch(Request req)
+    /// <summary>
+    /// DNS-rebinding defence: the Host must be a loopback or Tailscale IP
+    /// literal, "localhost", or this machine's own single-label name. A name
+    /// an attacker controls (evil.example) can resolve to 127.0.0.1 but still
+    /// arrives with its own name in Host, so it is refused.
+    /// </summary>
+    internal static bool IsAllowedHost(string? hostHeader)
     {
-        var path = req.Path.TrimEnd('/');
-        if (path.Length == 0) path = "/health";
+        if (string.IsNullOrWhiteSpace(hostHeader)) return false;
+        var h = hostHeader.Trim();
+        string name;
+        if (h.StartsWith('['))
+        {
+            var end = h.IndexOf(']');
+            if (end < 0) return false;
+            name = h[1..end];
+        }
+        else
+        {
+            var colon = h.LastIndexOf(':');
+            name = colon >= 0 ? h[..colon] : h;
+        }
+        if (name.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return true;
+        return IPAddress.TryParse(name, out var ip) && (IPAddress.IsLoopback(ip) || IsTailnet(ip));
+    }
+
+    // Rejections from a browser are worth a log line, but a hostile page can
+    // fire them in a loop, so each reason is logged at most once per 10 s.
+    private readonly Dictionary<string, long> _lastRejectLog = new();
+
+    private void LogRejected(Request req, string reason)
+    {
+        var now = Environment.TickCount64;
+        lock (_lastRejectLog)
+        {
+            if (_lastRejectLog.TryGetValue(reason, out var last) && now - last < 10_000) return;
+            _lastRejectLog[reason] = now;
+        }
+        Log(req.Path, "rejected " + reason, req.RemoteIp);
+    }
+
+    // ---------- Brute-force throttle ----------
+    // 10 failed attempts from one peer within 60 s lock that peer out for 60 s.
+    // The token is 256 bits so guessing is infeasible regardless; this mainly
+    // stops a noisy client from flooding the audit log and burning CPU.
+    private const int MaxAuthFailures = 10;
+    private const long FailureWindowMs = 60_000;
+    private const long LockoutMs = 60_000;
+
+    private sealed class FailureState
+    {
+        public int Count;
+        public long WindowStart;
+        public long LockedUntil;
+    }
+
+    private readonly Dictionary<string, FailureState> _failures = new();
+
+    private static string PeerKey(Request req) => req.RemoteIp?.ToString() ?? "?";
+
+    private int LockoutSecondsLeft(Request req)
+    {
+        var now = Environment.TickCount64;
+        lock (_failures)
+        {
+            if (_failures.TryGetValue(PeerKey(req), out var st) && st.LockedUntil > now)
+            {
+                return (int)Math.Ceiling((st.LockedUntil - now) / 1000.0);
+            }
+        }
+        return 0;
+    }
+
+    private void NoteAuthFailure(Request req)
+    {
+        var now = Environment.TickCount64;
+        var lockedNow = false;
+        lock (_failures)
+        {
+            var key = PeerKey(req);
+            if (!_failures.TryGetValue(key, out var st))
+            {
+                st = new FailureState { WindowStart = now };
+                _failures[key] = st;
+            }
+            if (now - st.WindowStart > FailureWindowMs)
+            {
+                st.WindowStart = now;
+                st.Count = 0;
+            }
+            st.Count++;
+            if (st.Count >= MaxAuthFailures)
+            {
+                st.LockedUntil = now + LockoutMs;
+                st.Count = 0;
+                lockedNow = true;
+            }
+        }
+        if (lockedNow)
+        {
+            Log(req.Path, $"auth-lockout {MaxAuthFailures} failures; peer locked for {LockoutMs / 1000}s", req.RemoteIp);
+        }
+    }
+
+    private void ClearAuthFailures(Request req)
+    {
+        lock (_failures) _failures.Remove(PeerKey(req));
+    }
+
+    // Everything that can reject a request before its body is read.
+    private (int, string)? Preflight(Request req, string path)
+    {
+        // Browser protections come first and apply to every route, /health
+        // included. The bridge is an API for non-browser clients; a page in
+        // the user's own browser (CSRF) or a rebound DNS name must never reach it.
+        if (req.Method != "GET" && req.Method != "POST")
+        {
+            // Also answers CORS preflight (OPTIONS) with no Access-Control headers.
+            return (405, Err("only GET and POST are supported"));
+        }
+        if (req.HasOrigin || req.HasSecFetch)
+        {
+            LogRejected(req, "browser-origin");
+            return (403, Err("browser-originated requests are not allowed"));
+        }
+        if (!IsAllowedHost(req.Host))
+        {
+            LogRejected(req, "host-not-allowed");
+            return (403, Err("Host header not allowed; use 127.0.0.1, localhost or a Tailscale address"));
+        }
 
         if (path == "/health")
         {
-            return (200, Ok(new { bridge = "muse", version = "2.3.1", running = Running, paused = Paused }));
+            return null;
         }
-
-        if (req.Auth != "Bearer " + Token)
+        var retryAfter = LockoutSecondsLeft(req);
+        if (retryAfter > 0)
+        {
+            // Locked out: do not even compare, so guessing gains nothing by
+            // eventually hitting the right value while locked.
+            return (429, Err($"too many failed authentication attempts; retry in {retryAfter}s"));
+        }
+        if (!TokenMatches(req.Auth))
         {
             RecordAuthFailure(req);
+            NoteAuthFailure(req);
             return (401, Err("missing or wrong bridge token"));
         }
+        ClearAuthFailures(req);
         if (Paused)
         {
-            return (423, Err("bridge is paused on the laptop — resume it from the Muse tray icon"));
+            return (423, Err("bridge is paused on the laptop — resume it from the DeskBridge tray icon"));
+        }
+        return null;
+    }
+
+    private (int, string) Execute(Request req, string path)
+    {
+        if (path == "/health")
+        {
+            var ver = typeof(BridgeServer).Assembly.GetName().Version;
+            var version = ver is null ? "unknown" : $"{ver.Major}.{ver.Minor}.{ver.Build}";
+            return (200, Ok(new { bridge = "deskbridge", version, running = Running, paused = Paused }));
         }
 
         try
         {
             var result = Route(req, path);
-            Log(path, "ok");
+            Log(path, "ok" + AuditDetail(req), req.RemoteIp);
             return (200, Ok(result));
         }
         catch (BridgeException ex)
         {
-            Log(path, "error: " + ex.Message);
+            Log(path, "error: " + ex.Message + AuditDetail(req), req.RemoteIp);
             return (ex.Status, Err(ex.Message));
         }
         catch (Exception ex)
         {
-            Log(path, "error: " + ex.Message);
+            Log(path, "error: " + ex.Message + AuditDetail(req), req.RemoteIp);
             return (400, Err(ex.Message));
         }
     }
@@ -512,24 +1003,7 @@ public sealed class BridgeServer : IDisposable
                 freeGB = Math.Round(d.AvailableFreeSpace / 1073741824.0, 1),
             }).ToArray();
 
-        var tailnet = new List<string>();
-        try
-        {
-            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-            {
-                foreach (var addr in ni.GetIPProperties().UnicastAddresses)
-                {
-                    if (addr.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                    var bytes = addr.Address.GetAddressBytes();
-                    // Tailscale CGNAT range 100.64.0.0/10
-                    if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127)
-                    {
-                        tailnet.Add(addr.Address.ToString());
-                    }
-                }
-            }
-        }
-        catch { /* report what we have */ }
+        var tailnet = TailnetAddresses().Select(a => a.ToString()).ToList();
 
         return new
         {
@@ -541,6 +1015,7 @@ public sealed class BridgeServer : IDisposable
             port = Port,
             tailnetAddresses = tailnet,
             bridgeAddresses = tailnet.Select(ip => $"http://{ip}:{Port}").ToArray(),
+            listeningOn = BindAddresses,
             home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
             documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
@@ -748,9 +1223,53 @@ public sealed class BridgeServer : IDisposable
     {
         var from = RequirePath(req, "from");
         var to = RequirePath(req, "to");
+        if (!File.Exists(from)) throw new BridgeException("not found: " + from);
         Directory.CreateDirectory(to);
-        ZipFile.ExtractToDirectory(from, to, overwriteFiles: GetBool(req, "overwrite"));
+
+        using var archive = ZipFile.OpenRead(from);
+        ValidateZipEntries(archive, to);
+        archive.ExtractToDirectory(to, overwriteFiles: GetBool(req, "overwrite"));
         return new { from, to };
+    }
+
+    private const int MaxUnzipEntries = 100_000;
+    private const long MaxUnzipBytes = 10L * 1024 * 1024 * 1024;
+
+    // Zip slip: an entry named ..\..\Startup\x.exe, an absolute path or an
+    // NTFS stream (a:b) must not be written outside the target folder. The
+    // framework refuses most of these too; this check is explicit so it does
+    // not depend on that, and it also bounds entry count and expanded size.
+    internal static void ValidateZipEntries(ZipArchive archive, string target)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        var rootPrefix = root + Path.DirectorySeparatorChar;
+        long total = 0;
+        var count = 0;
+        foreach (var entry in archive.Entries)
+        {
+            if (++count > MaxUnzipEntries)
+            {
+                throw new BridgeException("zip has too many entries (limit " + MaxUnzipEntries + ")");
+            }
+            total += entry.Length;
+            if (total > MaxUnzipBytes)
+            {
+                throw new BridgeException("zip expands beyond the 10 GB limit");
+            }
+            var name = entry.FullName;
+            var segments = name.Split('/', '\\');
+            if (name.Length == 0 || name.Contains(':') || name[0] == '/' || name[0] == '\\' ||
+                segments.Any(seg => seg == ".."))
+            {
+                throw new BridgeException("unsafe zip entry refused: " + Clip(name, 120));
+            }
+            var dest = Path.GetFullPath(Path.Combine(root, name));
+            if (!dest.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(dest, root, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BridgeException("unsafe zip entry refused: " + Clip(name, 120));
+            }
+        }
     }
 
     private object FilesHash(Request req)
@@ -771,6 +1290,9 @@ public sealed class BridgeServer : IDisposable
     private object FilesReveal(Request req)
     {
         var path = RequirePath(req);
+        // The path is embedded in a quoted explorer.exe argument; a quote in
+        // it would end the quoting and add arguments of the caller's choosing.
+        if (path.Contains('"')) throw new BridgeException("path may not contain a double quote");
         Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
         return new { path, revealed = true };
     }
@@ -1190,7 +1712,13 @@ public sealed class BridgeServer : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
-        try { _listener.Stop(); } catch { }
+        lock (_listenLock)
+        {
+            foreach (var l in _listeners)
+            {
+                try { l.Stop(); } catch { }
+            }
+        }
         Running = false;
     }
 }

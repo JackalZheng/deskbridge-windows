@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Muse Bridge helper for DaVinci Resolve (Studio external scripting route).
+DeskBridge helper for DaVinci Resolve (Studio external scripting route).
 
-Called by Muse.exe /resolve/python with:
+Called by DeskBridge.exe /resolve/python with:
   --action <name> --params <params.json> --out <result.json>
 
 Always writes a JSON result file: {"ok": true, "data": ...} or

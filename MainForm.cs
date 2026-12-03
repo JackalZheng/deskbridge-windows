@@ -19,22 +19,21 @@ public sealed class MainForm : Form
 
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
 
-    private readonly string _dataDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MuseDesktop");
+    private readonly string _dataDir = ResolveDataDir();
 
     private string SettingsPath => Path.Combine(_dataDir, "window.json");
 
     private BridgeServer? _bridge;
     private NotifyIcon? _tray;
     private ExpressForm? _expressForm;
+    private System.Windows.Forms.Timer? _clipboardTimer;
     private Button _btnBack = null!;
     private Button _btnForward = null!;
     private Label _urlLabel = null!;
 
     public MainForm()
     {
-        Text = "Muse";
+        Text = "DeskBridge";
         Width = 1240;
         Height = 820;
         MinimumSize = new Size(480, 360);
@@ -137,7 +136,7 @@ public sealed class MainForm : Form
         };
         var wordmark = new Label
         {
-            Text = "MUSE",
+            Text = "DeskBridge",
             Location = new Point(14, 13),
             AutoSize = true,
             ForeColor = GxButton.GxRed,
@@ -147,7 +146,7 @@ public sealed class MainForm : Form
 
         var pill = new Panel
         {
-            Location = new Point(92, 8),
+            Location = new Point(136, 8),
             Height = 30,
             Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top,
             BackColor = Color.FromArgb(26, 26, 40),
@@ -172,7 +171,7 @@ public sealed class MainForm : Form
         topBar.Controls.Add(pill);
         topBar.Resize += (_, _) =>
         {
-            pill.Width = Math.Max(120, topBar.Width - 92 - 14);
+            pill.Width = Math.Max(120, topBar.Width - 136 - 14);
             if (_urlLabel is not null) _urlLabel.Width = Math.Max(80, pill.Width - 24);
         };
 
@@ -234,13 +233,13 @@ public sealed class MainForm : Form
             await _web.EnsureCoreWebView2Async(env);
 
             var core = _web.CoreWebView2;
-            core.Settings.AreDevToolsEnabled = false;
+            WebGuard.Harden(core);
 
             // Links that would open a new window stay inside the app instead.
             core.NewWindowRequested += (_, args) =>
             {
                 args.Handled = true;
-                if (!string.IsNullOrEmpty(args.Uri))
+                if (WebGuard.IsWebUri(args.Uri))
                 {
                     core.Navigate(args.Uri);
                 }
@@ -257,17 +256,17 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(
-                "Muse needs the Microsoft Edge WebView2 Runtime. It ships with " +
+                "DeskBridge needs the Microsoft Edge WebView2 Runtime. It ships with " +
                 "Windows 11, so if you see this, install it from " +
                 "https://developer.microsoft.com/microsoft-edge/webview2/ " +
                 "and try again.\n\nDetails: " + ex.Message,
-                "Muse",
+                "DeskBridge",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
     }
 
-    // ---------- Muse Bridge (v2) ----------
+    // ---------- DeskBridge (v2) ----------
 
     private void StartBridge()
     {
@@ -333,7 +332,7 @@ public sealed class MainForm : Form
             UpdateTrayText();
         };
         menu.Items.Add(pauseItem);
-        menu.Items.Add("Quit Muse", null, (_, _) => Close());
+        menu.Items.Add("Quit DeskBridge", null, (_, _) => Close());
 
         _tray = new NotifyIcon
         {
@@ -351,37 +350,21 @@ public sealed class MainForm : Form
         var state = _bridge is null ? "off"
             : _bridge.Paused ? "paused"
             : _bridge.Running ? $"on :{BridgeServer.Port}" : "error";
-        _tray.Text = "Muse — bridge " + state;
+        _tray.Text = "DeskBridge — bridge " + state;
     }
 
     private void ShowBridgeStatus()
     {
-        var addresses = new List<string> { $"http://127.0.0.1:{BridgeServer.Port}" };
-        if (_bridge is not null)
+        var addresses = (_bridge?.BindAddresses ?? new[] { "127.0.0.1" })
+            .Select(ip => $"http://{ip}:{BridgeServer.Port}").ToList();
+        if (addresses.Count == 0)
         {
-            // Reuse the bridge's own /info data via a fresh server probe is
-            // overkill; read tailnet addresses the same way BridgeServer does.
+            addresses.Add($"http://127.0.0.1:{BridgeServer.Port}");
         }
-        try
-        {
-            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-            {
-                foreach (var addr in ni.GetIPProperties().UnicastAddresses)
-                {
-                    if (addr.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
-                    var b = addr.Address.GetAddressBytes();
-                    if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
-                    {
-                        addresses.Add($"http://{addr.Address}:{BridgeServer.Port}");
-                    }
-                }
-            }
-        }
-        catch { }
 
         var form = new Form
         {
-            Text = "Muse Bridge",
+            Text = "DeskBridge",
             Width = 560,
             Height = 430,
             StartPosition = FormStartPosition.CenterParent,
@@ -398,10 +381,10 @@ public sealed class MainForm : Form
                 (_bridge?.Paused == true ? " (paused)" : "") + "\n" +
                 (LastBridgeError is not null ? "Error: " + LastBridgeError + "\n" : "") +
                 (_bridge?.LastError is not null ? "Error: " + _bridge.LastError + "\n" : "") +
-                "\nAddresses (give Muse the Tailscale one):\n" +
+                "\nListening on (give Muse the Tailscale one):\n" +
                 string.Join("\n", addresses) +
-                "\n\nToken (keep private — it unlocks this PC's bridge):\n" +
-                (_bridge?.Token ?? "(no bridge)") +
+                "\n\nToken: hidden. Use \"Copy token\" below; it unlocks this PC's bridge, " +
+                "so keep it private. The clipboard is cleared after 60 seconds." +
                 "\nToken fingerprint (safe to share): " +
                 (_bridge?.ExpectedTokenFingerprint ?? "-") +
                 "\n\nLast rejected call: " +
@@ -416,12 +399,30 @@ public sealed class MainForm : Form
                 "Muse's placeholder was not swapped for the real token on the way; " +
                 "token_mismatch = a different token arrived." +
                 "\n\nYour Muse reaches the bridge over your private Tailscale network.\n" +
+                "The bridge listens only on the addresses above (loopback + Tailscale) " +
+                "and refuses connections from any other address.\n" +
                 "Log: " + Path.Combine(_dataDir, "bridge-log.jsonl"),
         };
         var copyToken = new Button { Text = "Copy token", Dock = DockStyle.Bottom, Height = 34 };
         copyToken.Click += (_, _) =>
         {
-            if (_bridge is not null) Clipboard.SetText(_bridge.Token);
+            if (_bridge is null) return;
+            var token = _bridge.Token;
+            Clipboard.SetText(token);
+            // Do not leave the secret on the clipboard; clear it if it is still ours.
+            _clipboardTimer?.Stop();
+            _clipboardTimer?.Dispose();
+            _clipboardTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
+            _clipboardTimer.Tick += (_, _) =>
+            {
+                _clipboardTimer?.Stop();
+                try
+                {
+                    if (Clipboard.ContainsText() && Clipboard.GetText() == token) Clipboard.Clear();
+                }
+                catch { /* clipboard busy; nothing more to do */ }
+            };
+            _clipboardTimer.Start();
         };
         var copyAddr = new Button { Text = "Copy Tailscale address", Dock = DockStyle.Bottom, Height = 34 };
         copyAddr.Click += (_, _) =>
@@ -498,6 +499,72 @@ public sealed class MainForm : Form
         catch
         {
             // Corrupt settings file: fall back to defaults.
+        }
+    }
+
+    // Previous unofficial builds stored data under %LocalAppData%\MuseDesktop.
+    // DeskBridge uses %LocalAppData%\DeskBridge. On first launch, if the new
+    // folder is missing and the old one exists, copy it once (token, audit log,
+    // window.json, WebView2 profiles) so sign-in and the bridge token survive.
+    // The old folder is left in place as a backup. Copy is best-effort; a
+    // failure just starts a fresh DeskBridge folder.
+    private static string ResolveDataDir()
+    {
+        // DESKBRIDGE_DATA_DIR relocates the data folder (portable use, or a
+        // throw-away folder for tests). No migration happens in that case.
+        var custom = Environment.GetEnvironmentVariable("DESKBRIDGE_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(custom) && Path.IsPathFullyQualified(custom))
+        {
+            return Path.GetFullPath(custom);
+        }
+
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var dest = Path.Combine(local, "DeskBridge");
+        var src = Path.Combine(local, "MuseDesktop");
+        if (Directory.Exists(dest) || !Directory.Exists(src))
+        {
+            return dest;
+        }
+
+        var staging = dest + ".migrating";
+        try
+        {
+            if (Directory.Exists(staging))
+            {
+                Directory.Delete(staging, recursive: true);
+            }
+            CopyDirectory(src, staging);
+            Directory.Move(staging, dest);
+        }
+        catch
+        {
+            try
+            {
+                if (Directory.Exists(staging))
+                {
+                    Directory.Delete(staging, recursive: true);
+                }
+            }
+            catch { /* ignore cleanup failure */ }
+        }
+        return dest;
+    }
+
+    private static void CopyDirectory(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        // Never follow symlinks or junctions found inside the old folder: a
+        // planted link must not make the copy pull in (or fill the disk with)
+        // some other directory tree.
+        foreach (var file in Directory.EnumerateFiles(from))
+        {
+            if (new FileInfo(file).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+            File.Copy(file, Path.Combine(to, Path.GetFileName(file)), overwrite: false);
+        }
+        foreach (var sub in Directory.EnumerateDirectories(from))
+        {
+            if (new DirectoryInfo(sub).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+            CopyDirectory(sub, Path.Combine(to, Path.GetFileName(sub)));
         }
     }
 

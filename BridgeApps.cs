@@ -118,63 +118,87 @@ internal static class BridgeApps
         return null;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex ActionName =
+        new("^[a-z][a-z0-9_]{0,63}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     private static object ResolvePython(BridgeServer.Request req)
     {
         var action = BridgeServer.GetString(req, "action");
+        // The action becomes a command-line argument for the helper; accept
+        // only the helper's own action names (snake_case), never free text
+        // that could smuggle extra arguments such as --out.
+        if (!ActionName.IsMatch(action))
+        {
+            throw new Exception("invalid action name");
+        }
         var python = FindPython()
             ?? throw new Exception("No real python.exe found (the Windows Store stub does not count). " +
                                    "Install Python 3.10-3.12 from python.org and retry.");
         var helper = Path.Combine(AppContext.BaseDirectory, "helpers", "resolve_helper.py");
-        if (!File.Exists(helper)) throw new Exception("resolve_helper.py missing next to Muse.exe: " + helper);
+        if (!File.Exists(helper)) throw new Exception("resolve_helper.py missing next to DeskBridge.exe: " + helper);
 
         var paramsJson = "{}";
         if (reqJsonHas(req, "params"))
         {
             paramsJson = GetRawJson(req, "params");
         }
-        var tmpDir = Path.Combine(Path.GetTempPath(), "MuseBridge");
+        // A fresh, unpredictable folder per call: no fixed temp file name for
+        // another process to pre-create or swap, and no result left behind.
+        var tmpDir = Path.Combine(Path.GetTempPath(), "DeskBridge", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
-        var paramsFile = Path.Combine(tmpDir, "resolve-params.json");
-        var outFile = Path.Combine(tmpDir, "resolve-out.json");
-        File.WriteAllText(paramsFile, paramsJson);
-        if (File.Exists(outFile)) File.Delete(outFile);
-
-        var psi = new ProcessStartInfo
+        try
         {
-            FileName = python,
-            Arguments = "\"" + helper + "\" --action " + action +
-                        " --params \"" + paramsFile + "\" --out \"" + outFile + "\"",
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        // Standard Resolve scripting environment (Windows defaults).
-        psi.Environment["RESOLVE_SCRIPT_API"] =
-            @"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting";
-        psi.Environment["RESOLVE_SCRIPT_LIB"] =
-            @"C:\Program Files\Blackmagic Design\DaVinci Resolve\fusionscript.dll";
-        psi.Environment["PYTHONPATH"] =
-            @"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules";
+            var paramsFile = Path.Combine(tmpDir, "resolve-params.json");
+            var outFile = Path.Combine(tmpDir, "resolve-out.json");
+            File.WriteAllText(paramsFile, paramsJson);
 
-        using var proc = new Process { StartInfo = psi };
-        proc.Start();
-        var stdout = proc.StandardOutput.ReadToEndAsync();
-        var stderr = proc.StandardError.ReadToEndAsync();
-        if (!proc.WaitForExit(120000))
-        {
-            try { proc.Kill(entireProcessTree: true); } catch { }
-            throw new Exception("resolve helper timed out after 120s (is Resolve running?)");
+            var psi = new ProcessStartInfo
+            {
+                FileName = python,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            // ArgumentList quotes each value; nothing is concatenated into a string.
+            psi.ArgumentList.Add(helper);
+            psi.ArgumentList.Add("--action");
+            psi.ArgumentList.Add(action);
+            psi.ArgumentList.Add("--params");
+            psi.ArgumentList.Add(paramsFile);
+            psi.ArgumentList.Add("--out");
+            psi.ArgumentList.Add(outFile);
+            // Standard Resolve scripting environment (Windows defaults).
+            psi.Environment["RESOLVE_SCRIPT_API"] =
+                @"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting";
+            psi.Environment["RESOLVE_SCRIPT_LIB"] =
+                @"C:\Program Files\Blackmagic Design\DaVinci Resolve\fusionscript.dll";
+            psi.Environment["PYTHONPATH"] =
+                @"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules";
+
+            using var proc = new Process { StartInfo = psi };
+            proc.Start();
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(120000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                throw new Exception("resolve helper timed out after 120s (is Resolve running?)");
+            }
+
+            if (File.Exists(outFile))
+            {
+                var text = File.ReadAllText(outFile);
+                using var doc = JsonDocument.Parse(text);
+                return doc.RootElement.Clone();
+            }
+            throw new Exception("resolve helper produced no result. stdout: " +
+                Truncate(stdout.Result) + " stderr: " + Truncate(stderr.Result));
         }
-
-        if (File.Exists(outFile))
+        finally
         {
-            var text = File.ReadAllText(outFile);
-            using var doc = JsonDocument.Parse(text);
-            return doc.RootElement.Clone();
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
-        throw new Exception("resolve helper produced no result. stdout: " +
-            Truncate(stdout.Result) + " stderr: " + Truncate(stderr.Result));
     }
 
     private static string Truncate(string s) => s.Length <= 4000 ? s : s[..4000];
@@ -309,7 +333,9 @@ internal static class BridgeApps
     {
         var script = BridgeServer.GetString(req, "script");
         if (ExpressEvalJs is null) throw new Exception("express window support is not wired up");
-        var result = ExpressEvalJs(script).GetAwaiter().GetResult();
-        return new { result };
+        // Bounded wait: a hung page must not park a bridge thread forever.
+        var task = ExpressEvalJs(script);
+        if (!task.Wait(60_000)) throw new Exception("express eval timed out after 60s");
+        return new { result = task.Result };
     }
 }

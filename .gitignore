@@ -3,3 +3,10 @@ obj/
 publish/
 *.user
 .vs/
+
+# Runtime secrets and logs must never be committed
+bridge-token.txt
+bridge-log.jsonl*
+*.token
+.env
+.env.*
