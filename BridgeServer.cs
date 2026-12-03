@@ -31,7 +31,9 @@ public sealed class BridgeServer : IDisposable
     private const long MaxBodyBytes = 64 * 1024 * 1024;
     private const long MaxReadFileBytes = 25 * 1024 * 1024;
 
-    private readonly TcpListener _listener;
+    private readonly List<TcpListener> _listeners = new();
+    private readonly List<string> _bound = new();
+    private readonly object _listenLock = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly string _dataDir;
     private readonly object _logLock = new();
@@ -101,7 +103,49 @@ public sealed class BridgeServer : IDisposable
         _dataDir = dataDir;
         Directory.CreateDirectory(dataDir);
         Token = LoadOrCreateToken();
-        _listener = new TcpListener(IPAddress.Any, Port);
+    }
+
+    /// <summary>The IPv4 addresses the bridge is currently listening on.</summary>
+    public string[] BindAddresses
+    {
+        get { lock (_listenLock) return _bound.ToArray(); }
+    }
+
+    // ---------- Who may connect ----------
+    // The bridge never binds IPAddress.Any. It listens on loopback plus any
+    // local Tailscale address (100.64.0.0/10), and additionally refuses a
+    // connection whose peer is outside those two ranges.
+
+    internal static bool IsTailnet(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+    }
+
+    internal static bool IsAllowedPeer(IPAddress? ip) =>
+        ip is not null && (IPAddress.IsLoopback(ip) || IsTailnet(ip));
+
+    internal static List<IPAddress> TailnetAddresses()
+    {
+        var found = new List<IPAddress>();
+        try
+        {
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                foreach (var addr in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (addr.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        IsTailnet(addr.Address))
+                    {
+                        found.Add(addr.Address);
+                    }
+                }
+            }
+        }
+        catch { /* report what we have */ }
+        return found;
     }
 
     private string TokenPath => Path.Combine(_dataDir, "bridge-token.txt");
@@ -138,29 +182,72 @@ public sealed class BridgeServer : IDisposable
     {
         try
         {
-            _listener.Start();
+            StartListener(IPAddress.Loopback);
             Running = true;
-            _ = Task.Run(AcceptLoop);
         }
         catch (Exception ex)
         {
             LastError = ex.Message;
             Running = false;
+            return;
+        }
+        RefreshTailnetListeners();
+        // Tailscale may connect after the app started; pick up new addresses.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    await Task.Delay(30000, _stop.Token);
+                    RefreshTailnetListeners();
+                }
+            }
+            catch { /* stopping */ }
+        });
+    }
+
+    private void StartListener(IPAddress address)
+    {
+        var text = address.ToString();
+        lock (_listenLock)
+        {
+            if (_bound.Contains(text)) return;
+        }
+        var listener = new TcpListener(address, Port);
+        listener.Start();
+        lock (_listenLock)
+        {
+            _listeners.Add(listener);
+            _bound.Add(text);
+        }
+        _ = Task.Run(() => AcceptLoop(listener));
+    }
+
+    private void RefreshTailnetListeners()
+    {
+        foreach (var ip in TailnetAddresses())
+        {
+            try { StartListener(ip); }
+            catch (Exception ex) { Log("-", "tailnet bind failed " + ip + ": " + ex.Message); }
         }
     }
 
-    private async Task AcceptLoop()
+    private async Task AcceptLoop(TcpListener listener)
     {
         while (!_stop.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                client = await listener.AcceptTcpClientAsync(_stop.Token);
             }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
             catch
             {
-                break;
+                try { await Task.Delay(100, _stop.Token); } catch { break; }
+                continue;
             }
             _ = Task.Run(() => HandleClient(client));
         }
@@ -174,6 +261,7 @@ public sealed class BridgeServer : IDisposable
         public string Path = "";
         public string? Body;
         public string? Auth;
+        public IPAddress? RemoteIp;
         public JsonDocument? Json;
         public JsonElement Root => Json!.RootElement;
     }
@@ -184,6 +272,11 @@ public sealed class BridgeServer : IDisposable
         {
             try
             {
+                var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+                if (!IsAllowedPeer(remoteIp))
+                {
+                    return; // defense in depth: only loopback and Tailscale peers
+                }
                 client.ReceiveTimeout = 30000;
                 var stream = client.GetStream();
                 var req = ReadRequest(stream);
@@ -191,6 +284,7 @@ public sealed class BridgeServer : IDisposable
                 {
                     return;
                 }
+                req.RemoteIp = remoteIp;
 
                 var (status, payload) = Dispatch(req);
                 WriteResponse(stream, status, payload);
@@ -514,24 +608,7 @@ public sealed class BridgeServer : IDisposable
                 freeGB = Math.Round(d.AvailableFreeSpace / 1073741824.0, 1),
             }).ToArray();
 
-        var tailnet = new List<string>();
-        try
-        {
-            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-            {
-                foreach (var addr in ni.GetIPProperties().UnicastAddresses)
-                {
-                    if (addr.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                    var bytes = addr.Address.GetAddressBytes();
-                    // Tailscale CGNAT range 100.64.0.0/10
-                    if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127)
-                    {
-                        tailnet.Add(addr.Address.ToString());
-                    }
-                }
-            }
-        }
-        catch { /* report what we have */ }
+        var tailnet = TailnetAddresses().Select(a => a.ToString()).ToList();
 
         return new
         {
@@ -543,6 +620,7 @@ public sealed class BridgeServer : IDisposable
             port = Port,
             tailnetAddresses = tailnet,
             bridgeAddresses = tailnet.Select(ip => $"http://{ip}:{Port}").ToArray(),
+            listeningOn = BindAddresses,
             home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
             documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
@@ -1192,7 +1270,13 @@ public sealed class BridgeServer : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
-        try { _listener.Stop(); } catch { }
+        lock (_listenLock)
+        {
+            foreach (var l in _listeners)
+            {
+                try { l.Stop(); } catch { }
+            }
+        }
         Running = false;
     }
 }

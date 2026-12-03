@@ -354,28 +354,12 @@ public sealed class MainForm : Form
 
     private void ShowBridgeStatus()
     {
-        var addresses = new List<string> { $"http://127.0.0.1:{BridgeServer.Port}" };
-        if (_bridge is not null)
+        var addresses = (_bridge?.BindAddresses ?? new[] { "127.0.0.1" })
+            .Select(ip => $"http://{ip}:{BridgeServer.Port}").ToList();
+        if (addresses.Count == 0)
         {
-            // Reuse the bridge's own /info data via a fresh server probe is
-            // overkill; read tailnet addresses the same way BridgeServer does.
+            addresses.Add($"http://127.0.0.1:{BridgeServer.Port}");
         }
-        try
-        {
-            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-            {
-                foreach (var addr in ni.GetIPProperties().UnicastAddresses)
-                {
-                    if (addr.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
-                    var b = addr.Address.GetAddressBytes();
-                    if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
-                    {
-                        addresses.Add($"http://{addr.Address}:{BridgeServer.Port}");
-                    }
-                }
-            }
-        }
-        catch { }
 
         var form = new Form
         {
@@ -396,7 +380,7 @@ public sealed class MainForm : Form
                 (_bridge?.Paused == true ? " (paused)" : "") + "\n" +
                 (LastBridgeError is not null ? "Error: " + LastBridgeError + "\n" : "") +
                 (_bridge?.LastError is not null ? "Error: " + _bridge.LastError + "\n" : "") +
-                "\nAddresses (give Muse the Tailscale one):\n" +
+                "\nListening on (give Muse the Tailscale one):\n" +
                 string.Join("\n", addresses) +
                 "\n\nToken (keep private — it unlocks this PC's bridge):\n" +
                 (_bridge?.Token ?? "(no bridge)") +
@@ -414,9 +398,8 @@ public sealed class MainForm : Form
                 "Muse's placeholder was not swapped for the real token on the way; " +
                 "token_mismatch = a different token arrived." +
                 "\n\nYour Muse reaches the bridge over your private Tailscale network.\n" +
-                "The bridge currently listens on every network interface on port 8765 " +
-                "(not only Tailscale). Restrict the Windows Firewall to the Tailscale " +
-                "range 100.64.0.0/10; loopback (127.0.0.1) is already local. See SETUP.md.\n" +
+                "The bridge listens only on the addresses above (loopback + Tailscale) " +
+                "and refuses connections from any other address.\n" +
                 "Log: " + Path.Combine(_dataDir, "bridge-log.jsonl"),
         };
         var copyToken = new Button { Text = "Copy token", Dock = DockStyle.Bottom, Height = 34 };
