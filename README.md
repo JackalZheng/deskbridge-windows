@@ -1,8 +1,8 @@
 # DeskBridge for Windows
 
-> **語言 / Language：** 本文件為繁體中文與英文對照，每一節先列繁體中文，再列英文。其他文件（SETUP.md、SECURITY.md、BRIDGE.md 等）目前仍只有英文。
+> **語言 / Language：** 本文件為繁體中文與英文對照，每一節先列繁體中文，再列英文。
 >
-> This document is bilingual: each section is in Traditional Chinese first, then English. The other docs (SETUP.md, SECURITY.md, BRIDGE.md, etc.) are currently English only.
+> This document is bilingual: each section is in Traditional Chinese first, then English.
 
 非官方的 [Muse](https://muse.ai)（Meta 的個人 AI 代理）Windows 桌面 app，並附帶一個本機 **bridge**，讓你的 Muse 透過只有你能控制的私人網路操作你自己的電腦：管理檔案、執行程式和腳本，以及操控 DaVinci Resolve。
 
@@ -109,8 +109,6 @@ The bridge deliberately gives your Muse broad control of the PC it runs on: file
 If you previously ran Muse Desktop for Windows, DeskBridge copies `%LocalAppData%\MuseDesktop` to `%LocalAppData%\DeskBridge` once on first launch (token, log, window position, WebView2 sign-in). The old folder is left in place as a backup. Details are in [SETUP.md](SETUP.md#data-folder).
 
 ## 文件 / Documentation
-
-以下文件目前只有英文。 / These docs are currently English only.
 
 - [SETUP.md](SETUP.md) — Setup 視窗、Tailscale、SSH 連線方式、防火牆、Resolve、從原始碼建置 / the Setup window, Tailscale, the SSH route, firewall, Resolve, building from source
 - [SECURITY.md](SECURITY.md) — 威脅模型、受保護的範圍、剩餘風險、如何回報問題 / threat model, what is protected, residual risks, how to report a problem
