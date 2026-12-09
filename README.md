@@ -18,7 +18,8 @@ Meta ships Muse apps for Mac, iOS, and Android, but (as of December 2026) there 
 
 ![DeskBridge main window: Muse running inside DeskBridge on Windows](docs/screenshot-main.png)
 
-<sub>還沒有 Muse 帳號？可用邀請碼 `9GECKC`。 · New to Muse? Invite code: `9GECKC`.</sub>
+還沒有 Muse 帳號？可用邀請碼 `9GECKC`。 
+    New to Muse? Invite code: `9GECKC`.
 
 ## 致謝與來源 / Credits / origin
 
