@@ -18,6 +18,8 @@ Meta ships Muse apps for Mac, iOS, and Android, but (as of December 2026) there 
 
 ![DeskBridge main window: Muse running inside DeskBridge on Windows](docs/screenshot-main.png)
 
+<sub>還沒有 Muse 帳號？可用邀請碼 `9GECKC`。 · New to Muse? Invite code: `9GECKC`.</sub>
+
 ## 致謝與來源 / Credits / origin
 
 DeskBridge 是 [Tré Shepard](https://www.youtube.com/@ShepardBrosFilms)（Shepard Bros Films）所開發的 [Muse Desktop for Windows](https://github.com/treshepard/muse-desktop-windows) 改名後、獨立維護的 fork。上游專案採用 MIT 授權。Tré 的原始作品，包括本專案起始的 v2.3.1 版，是這個專案的基礎；兩份著作權聲明請見 [LICENSE](LICENSE)。
