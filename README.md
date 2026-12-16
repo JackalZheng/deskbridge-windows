@@ -6,13 +6,13 @@
 
 非官方的 [Muse](https://muse.ai)（Meta 的個人 AI 代理）Windows 桌面 app，並附帶一個本機 **bridge**，讓你的 Muse 透過只有你能控制的私人網路操作你自己的電腦：管理檔案、執行程式和腳本，以及操控 DaVinci Resolve。
 
-Meta 推出了 Mac、iOS 和 Android 版的 Muse app，但（截至 2026 年 12 月）還沒有官方的 Windows app。Windows 使用者只能用網頁版，而網頁版無法存取你本機的檔案或程式。這個專案就是要補上這個缺口。
+Meta 現在有官方的 Windows app，聊天體驗（Quick chat、全域聽寫）和逐項核准的 GUI 操作請用官方版；但官方版不能執行 shell、腳本或終端指令。DeskBridge 補的是這一塊：讓 Muse 能跑腳本、批次處理檔案、在你不在場時無人值守地完成深度工作。兩者可以並存，互不取代。
 
 > **可搭配 Muse（Meta）使用，與 Meta 無關。** 這是社群專案。它也*不是*給 Muse Code（Meta 另一個在終端機執行的程式開發代理）用的，而是給個人版 Muse 代理使用。
 
 An unofficial desktop app for [Muse](https://muse.ai) (Meta's personal AI agent) on Windows, plus a local **bridge** that lets your Muse work on your own PC — manage files, run programs and scripts, and drive DaVinci Resolve — over a private network that only you control.
 
-Meta ships Muse apps for Mac, iOS, and Android, but (as of December 2026) there is no official Windows app. Windows users get the web app only, and the web app can't touch your local files or programs. This project fills that gap.
+Meta now ships an official Windows app — use it for the chat experience (Quick chat, global dictation) and approval-gated GUI control. What the official app cannot do is run a shell, scripts, or terminal commands. That is the gap DeskBridge fills: script execution, batch file work, and unattended deep control while you are away from the keyboard. The two apps coexist; neither replaces the other.
 
 > **Works with Muse (Meta). Not affiliated with Meta.** This is a community project. It is also *not* for Muse Code (Meta's separate terminal coding agent) — this is for the personal Muse agent.
 
@@ -20,6 +20,16 @@ Meta ships Muse apps for Mac, iOS, and Android, but (as of December 2026) there 
 
 還沒有 Muse 帳號？可用邀請碼 `9GECKC`。 
     New to Muse? Invite code: `9GECKC`.
+
+## 與官方 app 的分工 / How this differs from the official app
+
+| | 官方 Muse Windows app | DeskBridge |
+|---|---|---|
+| 聊天介面 | Quick chat、全域聽寫、系統匣常駐 | muse.ai 網頁外殼 |
+| 操作電腦 | GUI 點按，逐項核准 | `/exec/*` 完整遠端執行（腳本、程式、批次檔案） |
+| 無人值守 | 否，操作時你在場核准 | 是，token 授權後可背景執行 |
+| 安全模型 | 細粒度權限、逐項核准卡 | 全有全無的 token，靠網路層（loopback + Tailscale）與稽核記錄 |
+| 簽章／安裝 | Microsoft Store，有簽章 | zip 解壓，無簽章，首次執行過 SmartScreen |
 
 ## 致謝與來源 / Credits / origin
 
